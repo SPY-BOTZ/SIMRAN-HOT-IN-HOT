@@ -1,6 +1,6 @@
 /**
- * Main SPY MOVIE BOTZ application shell.
- * Enforces password lock (/settings/userPassword), session donation popup,
+ * Main HOT IN HOT VIDEO application shell.
+ * Enforces password lock (/settings/userPassword),
  * live Premium expiry (premiumExpiresAt > Date.now()) and 12-hour shortlink verification,
  * plus quality-specific Watch, Direct Download, and Telegram Bot Deep-Link Downloads.
  */
@@ -9,7 +9,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, Crown, ShieldCheck, User, X } from 'lucide-react';
 import { AccessGateModal } from './components/AccessGateModal';
 import { CatalogSection } from './components/CatalogSection';
-import { DonationModal } from './components/DonationModal';
 import { FloatingMusicPlayer } from './components/FloatingMusicPlayer';
 import { Footer } from './components/Footer';
 import { HeroSpotlight } from './components/HeroSpotlight';
@@ -28,7 +27,6 @@ const STORAGE_UNLOCK_UPDATED_AT = 'spy_site_unlock_updated_at';
 const STORAGE_VERIFY_PASS = 'spy_verify_pass';
 const STORAGE_USER_KEY = 'spy_member_user_key';
 const STORAGE_LOCAL_LIKES = 'spy_local_likes';
-const SESSION_DONATION_SHOWN = 'spy_donation_seen';
 
 export default function App() {
   const { config, movies, categories, songs, loading, error, reload } = useFirebaseCatalog();
@@ -38,7 +36,6 @@ export default function App() {
   const [checkingLock, setCheckingLock] = useState(true);
 
   // Modals & active views
-  const [showDonation, setShowDonation] = useState(false);
   const [selectedMovie, setSelectedMovie] = useState<MovieItem | null>(null);
   const [playerSession, setPlayerSession] = useState<{ movie: MovieItem; quality: QualityKey } | null>(null);
   const [accessGate, setAccessGate] = useState<{
@@ -213,21 +210,18 @@ export default function App() {
     (selectedMovie ? 1 : 0) +
     (playerSession ? 1 : 0) +
     (accessGate.open ? 1 : 0) +
-    (showProfile ? 1 : 0) +
-    (showDonation ? 1 : 0);
+    (showProfile ? 1 : 0);
 
   const modalStateRef = useRef({
     hasPlayer: false,
     hasAccessGate: false,
     hasProfile: false,
-    hasDonation: false,
     hasMovie: false,
   });
   modalStateRef.current = {
     hasPlayer: Boolean(playerSession),
     hasAccessGate: accessGate.open,
     hasProfile: showProfile,
-    hasDonation: showDonation,
     hasMovie: Boolean(selectedMovie),
   };
 
@@ -263,8 +257,6 @@ export default function App() {
         setPendingAction(null);
       } else if (snap.hasProfile) {
         setShowProfile(false);
-      } else if (snap.hasDonation) {
-        setShowDonation(false);
       } else if (snap.hasMovie) {
         setSelectedMovie(null);
       }
@@ -296,26 +288,6 @@ export default function App() {
     const poll = setInterval(() => fetchUserProfile(savedKey), 30000);
     return () => clearInterval(poll);
   }, [fetchUserProfile]);
-
-  // Show one-time-per-session Donation popup 6 seconds after entering the unlocked website
-  useEffect(() => {
-    if (checkingLock || !siteUnlocked || window.location.pathname === '/verify-success') {
-      return;
-    }
-    if (sessionStorage.getItem(SESSION_DONATION_SHOWN)) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      if (sessionStorage.getItem(SESSION_DONATION_SHOWN)) return;
-      const snap = modalStateRef.current;
-      if (snap.hasDonation || snap.hasPlayer || snap.hasAccessGate || snap.hasProfile || snap.hasMovie) {
-        return;
-      }
-      sessionStorage.setItem(SESSION_DONATION_SHOWN, '1');
-      setShowDonation(true);
-    }, 6000);
-    return () => window.clearTimeout(timer);
-  }, [checkingLock, siteUnlocked]);
 
   // Auto-expiry check: requires active premiumExpiresAt > now OR (when enabled) 12h verification > now
   const premiumEnabled = config.premiumEnabled !== false;
@@ -574,7 +546,7 @@ export default function App() {
       ? `${shareOrigin}/watch/${encodeURIComponent(String(variant.messageId))}`
       : `${shareOrigin}/?movie=${encodeURIComponent(movie.id)}`;
     const shareTitle = `${movie.title} (${movie.year})`;
-    const shareText = `${shareTitle} [${movie.language}] ${quality} — Watch & Download on SPY MOVIE BOTZ`;
+    const shareText = `${shareTitle} [${movie.language}] ${quality} — Watch & Download on HOT IN HOT VIDEO`;
 
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
@@ -737,7 +709,6 @@ export default function App() {
         onSearchChange={setSearchQuery}
         onNavigate={handleNavigate}
         onOpenPremium={() => setAccessGate({ open: true, view: 'premium' })}
-        onOpenDonation={() => setShowDonation(true)}
       />
 
       {/* Toast Notification */}
@@ -871,22 +842,11 @@ export default function App() {
         telegramChannelUrl={config.telegramChannelUrl}
         feedbackChannelUrl={config.feedbackChannelUrl}
         premiumEnabled={premiumEnabled}
-        onOpenDonation={() => setShowDonation(true)}
         onOpenPremium={() => setAccessGate({ open: true, view: 'premium' })}
       />
 
       {/* Floating Draggable Mini Music Player */}
       <FloatingMusicPlayer songs={songs} />
-
-      {/* First-Open Donation Popup */}
-      {showDonation && (
-        <DonationModal
-          upiId={config.upiId}
-          paymentQrImageUrl={config.paymentQrImageUrl}
-          feedbackChannelUrl={config.feedbackChannelUrl}
-          onClose={() => setShowDonation(false)}
-        />
-      )}
 
       {/* Movie Detail Modal */}
       {selectedMovie && (() => {

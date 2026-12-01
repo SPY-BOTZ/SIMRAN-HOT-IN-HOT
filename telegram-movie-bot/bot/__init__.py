@@ -1,1 +1,1 @@
-"""SPY MOVIE BOTZ package."""
+"""HOT IN HOT VIDEO package."""

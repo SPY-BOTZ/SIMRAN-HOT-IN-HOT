@@ -1,5 +1,5 @@
 """
-Pyrogram Telegram Bot handlers for SPY MOVIE BOTZ.
+Pyrogram Telegram Bot handlers for HOT IN HOT VIDEO.
 Includes:
 - Quality-specific deep link delivery: /start dl_{firebase_movie_key}_{quality}
 - Admin Premium controls: /giveprem, /revokeprem, /checkprem (+ inline callbacks)
@@ -351,7 +351,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         base = Config.BASE_URL or "your Koyeb Web URL"
         if is_admin(uid):
             lines = [
-                "<b>SPY MOVIE BOTZ</b> — Online &amp; Synced",
+                "<b>HOT IN HOT VIDEO</b> — Online &amp; Synced",
                 f"Web Portal: {html.escape(base)}",
                 "",
                 "<b>Admin Commands:</b>",
@@ -369,7 +369,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
                 "• <code>/fixall18</code> — Move ALL existing videos into <b>18+</b> &amp; turn ON 18+ mode",
                 "• <code>/setallcat &lt;category&gt;</code> — Move ALL existing videos into one category",
                 "• <code>/setcat &lt;firebase_movie_key&gt; &lt;category&gt;</code> — Set single movie category",
-                "• <code>/setupi &lt;upi_id&gt;</code> — Set payment &amp; donation UPI ID on website",
+                "• <code>/setupi &lt;upi_id&gt;</code> — Set Premium payment UPI ID on website",
                 "• <code>/setqr &lt;qr_url&gt;</code> — Set custom QR image URL (or <code>clear</code>)",
                 "• <code>/setinsta &lt;instagram_url&gt;</code> — Set Instagram link under Telegram on wrong-password screen",
                 "• <code>/delete &lt;key_or_name_or_msgid&gt;</code> — Delete a specific file (DB or DB + Channel)",
@@ -395,7 +395,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             ]
         else:
             lines = [
-                "<b>SPY MOVIE BOTZ</b>",
+                "<b>HOT IN HOT VIDEO</b>",
                 f"Web Portal: {html.escape(base)}",
                 "",
                 "Tap any movie's <b>Telegram Download</b> button on the website to receive your file here.",
@@ -862,7 +862,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         await _notify_user_dm(
             client,
             user_key,
-            f"<b>SPY MOVIE BOTZ Premium Activated!</b>\n"
+            f"<b>HOT IN HOT VIDEO Premium Activated!</b>\n"
             f"Duration: <b>{days} Days</b>\n"
             f"Expires: <code>{exp_str}</code>\n\n"
             f"Enjoy direct ad-free Watch &amp; Download on our website!",
@@ -953,7 +953,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         title_part, url_part = [p.strip() for p in raw[1].split("|", 1)]
         if not title_part or not url_part.startswith(("http://", "https://")):
             return await message.reply_text("Please provide a valid track title and http/https MP3 URL.")
-        await fb.post("settings/userSongs", {"title": title_part, "url": url_part, "artist": "SPY MOVIE BOTZ"})
+        await fb.post("settings/userSongs", {"title": title_part, "url": url_part, "artist": "HOT IN HOT VIDEO"})
         await message.reply_text(f"Added soundtrack: <b>{html.escape(title_part)}</b>")
 
     @app.on_message(filters.command(["setupi", "upi"]))
@@ -979,7 +979,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         if ok:
             await message.reply_text(
                 f"✅ Website UPI ID &amp; QR updated to <code>{html.escape(val)}</code>!\n"
-                "Ab Donation aur Premium Plans modal mein QR code automatic dikhega."
+                "Ab Premium Plans modal mein QR code automatic dikhega."
             )
         else:
             await message.reply_text("Failed to update /settings/upiId in Firebase.")
@@ -1085,7 +1085,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             )
 
             lines = [
-                "📊 <b>SPY MOVIE BOTZ — Member &amp; Platform Stats</b>",
+                "📊 <b>HOT IN HOT VIDEO — Member &amp; Platform Stats</b>",
                 "",
                 f"🤖 <b>Bot Members:</b> <b>{len(bot_users)}</b> (✅ {active_bot} active · 🚫 {blocked_bot} blocked)",
                 f"🌐 <b>Website Member Profiles:</b> <b>{len(web_users)}</b>",
@@ -1727,7 +1727,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             await _notify_user_dm(
                 client,
                 user_key,
-                f"<b>SPY MOVIE BOTZ Premium Activated!</b>\n"
+                f"<b>HOT IN HOT VIDEO Premium Activated!</b>\n"
                 f"Duration: <b>{days} Days</b>\n"
                 f"Expires: <code>{exp_str}</code>",
             )

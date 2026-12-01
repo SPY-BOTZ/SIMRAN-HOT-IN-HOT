@@ -1,5 +1,5 @@
 /**
- * Core domain types for SPY MOVIE BOTZ web streaming & download platform.
+ * Core domain types for HOT IN HOT VIDEO web streaming & download platform.
  * Designed for 100% compatibility with Firebase Realtime Database (/movies, /categories, /settings, /premium_users).
  */
 

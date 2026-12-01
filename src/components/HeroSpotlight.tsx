@@ -58,7 +58,7 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
       <div className="relative min-h-[460px] sm:min-h-[540px] lg:min-h-[600px] flex items-end">
         <img
           src={backdropUrl}
-          alt={current ? `${current.title} backdrop` : 'SPY MOVIE BOTZ featured cinema backdrop'}
+          alt={current ? `${current.title} backdrop` : 'HOT IN HOT VIDEO featured backdrop'}
           referrerPolicy="no-referrer"
           onError={() => setBgError(true)}
           className="absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-700"

@@ -1,5 +1,5 @@
 """
-Environment-driven configuration for SPY MOVIE BOTZ (Koyeb Ready).
+Environment-driven configuration for HOT IN HOT VIDEO (Koyeb Ready).
 All credentials, URLs, payment details, and admin IDs are loaded strictly from environment variables.
 """
 

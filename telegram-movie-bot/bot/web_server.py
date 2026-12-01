@@ -532,7 +532,7 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
             short_url = ""
             last_err = ""
             headers = {
-                "User-Agent": "Mozilla/5.0 (compatible; SpyMovieBotz/1.0)",
+                "User-Agent": "Mozilla/5.0 (compatible; HotInHotVideo/1.0)",
                 "Accept": "application/json, text/plain, */*",
             }
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:

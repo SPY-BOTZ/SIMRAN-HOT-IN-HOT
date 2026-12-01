@@ -4,7 +4,7 @@ export function buildUpiPayUri(upiId: string, amount?: number, note?: string): s
   if (!upiId.trim()) return '';
   const params = new URLSearchParams({
     pa: upiId.trim(),
-    pn: 'SPY MOVIE BOTZ',
+    pn: 'HOT IN HOT VIDEO',
     cu: 'INR',
   });
   if (amount && amount > 0) {

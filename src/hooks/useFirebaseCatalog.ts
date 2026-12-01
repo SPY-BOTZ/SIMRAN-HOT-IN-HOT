@@ -97,7 +97,10 @@ export function useFirebaseCatalog() {
     }
   }, []);
 
+  const loadGenRef = useRef(0);
+
   const loadInitialData = useCallback(async () => {
+    const gen = ++loadGenRef.current;
     setLoading(true);
     setError(null);
     let dbUrl = DEFAULT_FIREBASE_DB_URL;
@@ -122,71 +125,147 @@ export function useFirebaseCatalog() {
     }
 
     try {
-      const [moviesRes, catsRes, settingsRes] = await Promise.all([
-        fetch(`${dbUrl}/movies.json`),
+      const firstPageSize = 300;
+      const [firstMoviesRes, catsRes, settingsRes] = await Promise.all([
+        fetch(`${dbUrl}/movies.json?orderBy=%22%24key%22&limitToLast=${firstPageSize}`),
         fetch(`${dbUrl}/categories.json`),
         fetch(`${dbUrl}/settings.json`),
       ]);
 
-      let parsedMovies: MovieItem[] = [];
-      if (moviesRes.ok) {
-        const rawMovies = await moviesRes.json();
-        if (rawMovies && typeof rawMovies === 'object' && !Array.isArray(rawMovies)) {
-          rawMoviesMapRef.current = rawMovies as Record<string, Record<string, unknown>>;
-        }
-        parsedMovies = normalizeAndMergeMovies(rawMovies);
-        setMovies(parsedMovies);
-        triggerMetadataSyncIfNeeded(rawMovies);
-      }
+      if (gen !== loadGenRef.current) return;
 
+      let rawCats: unknown = null;
       if (catsRes.ok) {
-        const rawCats = await catsRes.json();
-        setCategories(normalizeCategories(rawCats, parsedMovies));
-      } else {
-        setCategories(normalizeCategories(null, parsedMovies));
+        try {
+          rawCats = await catsRes.json();
+        } catch {
+          rawCats = null;
+        }
       }
 
       if (settingsRes.ok) {
-        const settingsData = (await settingsRes.json()) as Record<string, unknown> | null;
-        if (settingsData && typeof settingsData === 'object') {
-          setRawSettings(settingsData);
-          setSongs(normalizeSongs(settingsData.userSongs));
+        try {
+          const settingsData = (await settingsRes.json()) as Record<string, unknown> | null;
+          if (settingsData && typeof settingsData === 'object') {
+            setRawSettings(settingsData);
+            setSongs(normalizeSongs(settingsData.userSongs));
 
-          const mergedFromRtdb = mergeConfigFromSettings(resolvedConfig, settingsData, dbUrl);
-          setApiContext({ baseUrl: mergedFromRtdb.baseUrl, firebaseDbUrl: dbUrl });
-          setConfig(mergedFromRtdb);
+            const mergedFromRtdb = mergeConfigFromSettings(resolvedConfig, settingsData, dbUrl);
+            setApiContext({ baseUrl: mergedFromRtdb.baseUrl, firebaseDbUrl: dbUrl });
+            setConfig(mergedFromRtdb);
 
-          // If initial /api/config failed (e.g. static Vercel origin before discovering Koyeb baseUrl),
-          // retry /api/config against the discovered backend baseUrl so ENV fallbacks also populate.
-          if (!gotApiConfig && mergedFromRtdb.baseUrl) {
-            try {
-              const retryRes = await apiFetch('/api/config');
-              const retryCt = (retryRes.headers.get('content-type') || '').toLowerCase();
-              if (retryRes.ok && retryCt.includes('application/json')) {
-                const retryCfg = (await retryRes.json()) as PublicRuntimeConfig;
-                const finalCfg = mergeConfigFromSettings(
-                  { ...mergedFromRtdb, ...retryCfg },
-                  settingsData,
-                  dbUrl
-                );
-                setApiContext({ baseUrl: finalCfg.baseUrl, firebaseDbUrl: dbUrl });
-                setConfig(finalCfg);
+            if (!gotApiConfig && mergedFromRtdb.baseUrl) {
+              try {
+                const retryRes = await apiFetch('/api/config');
+                const retryCt = (retryRes.headers.get('content-type') || '').toLowerCase();
+                if (retryRes.ok && retryCt.includes('application/json')) {
+                  const retryCfg = (await retryRes.json()) as PublicRuntimeConfig;
+                  const finalCfg = mergeConfigFromSettings(
+                    { ...mergedFromRtdb, ...retryCfg },
+                    settingsData,
+                    dbUrl
+                  );
+                  setApiContext({ baseUrl: finalCfg.baseUrl, firebaseDbUrl: dbUrl });
+                  setConfig(finalCfg);
+                }
+              } catch {
+                // RTDB-hydrated config already applied
               }
-            } catch {
-              // RTDB-hydrated config already applied
             }
+          }
+        } catch {
+          // ignore settings JSON parse error
+        }
+      }
+
+      if (!firstMoviesRes.ok) {
+        const status = firstMoviesRes.status;
+        if (status === 402) {
+          setError('Firebase Realtime Database free download limit (10 GB/month) reached (HTTP 402). Check Firebase Console -> Usage.');
+        } else if (status === 401 || status === 403) {
+          setError(`Firebase Realtime Database permission denied (HTTP ${status}). Check your Database Rules.`);
+        } else if (status === 429 || status === 503) {
+          setError(`Firebase Realtime Database is temporarily busy (HTTP ${status}). Tap Retry Sync in a moment.`);
+        } else {
+          setError(`Unable to load catalog from Firebase (HTTP ${status}). Tap Retry Sync.`);
+        }
+        setCategories(normalizeCategories(rawCats, []));
+        setLoading(false);
+        return;
+      }
+
+      const firstChunk = await firstMoviesRes.json();
+      if (gen !== loadGenRef.current) return;
+
+      const accumulated: Record<string, Record<string, unknown>> = {};
+      if (firstChunk && typeof firstChunk === 'object' && !Array.isArray(firstChunk)) {
+        for (const [k, v] of Object.entries(firstChunk as Record<string, unknown>)) {
+          if (v && typeof v === 'object') {
+            accumulated[k] = v as Record<string, unknown>;
+          }
+        }
+      } else if (Array.isArray(firstChunk)) {
+        firstChunk.forEach((v, idx) => {
+          if (v && typeof v === 'object') {
+            accumulated[String(idx)] = v as Record<string, unknown>;
+          }
+        });
+      }
+
+      rawMoviesMapRef.current = { ...accumulated };
+      const initialMovies = normalizeAndMergeMovies(accumulated);
+      setMovies(initialMovies);
+      setCategories(normalizeCategories(rawCats, initialMovies));
+      triggerMetadataSyncIfNeeded(accumulated);
+      setLoading(false);
+
+      // Progressively backfill older chunks backwards without blocking initial render
+      const initialKeys = Object.keys(accumulated).sort();
+      if (initialKeys.length >= firstPageSize) {
+        let oldestKey = initialKeys[0];
+        const pageSize = 600;
+        for (let page = 0; page < 25; page += 1) {
+          if (gen !== loadGenRef.current) return;
+          try {
+            const pageUrl = `${dbUrl}/movies.json?orderBy=%22%24key%22&endAt=${encodeURIComponent(`"${oldestKey}"`)}&limitToLast=${pageSize + 1}`;
+            const pageRes = await fetch(pageUrl);
+            if (!pageRes.ok) break;
+            const pageData = await pageRes.json();
+            if (!pageData || typeof pageData !== 'object' || Array.isArray(pageData)) break;
+            const keys = Object.keys(pageData as Record<string, unknown>).sort();
+            const newKeys = keys.filter((k) => k < oldestKey && !accumulated[k]);
+            if (newKeys.length === 0) break;
+            for (const k of newKeys) {
+              const val = (pageData as Record<string, unknown>)[k];
+              if (val && typeof val === 'object') {
+                accumulated[k] = val as Record<string, unknown>;
+              }
+            }
+            if (gen !== loadGenRef.current) return;
+            rawMoviesMapRef.current = { ...accumulated };
+            const updatedMovies = normalizeAndMergeMovies(accumulated);
+            setMovies(updatedMovies);
+            setCategories(normalizeCategories(rawCats, updatedMovies));
+            oldestKey = newKeys[0];
+            if (keys.length < pageSize) break;
+          } catch {
+            break;
           }
         }
       }
     } catch {
-      setError('Unable to reach the live Firebase catalog right now.');
-    } finally {
-      setLoading(false);
+      if (gen === loadGenRef.current) {
+        setError('Unable to reach the live Firebase catalog right now. Please check your connection and tap Retry Sync.');
+        setLoading(false);
+      }
     }
   }, [triggerMetadataSyncIfNeeded]);
 
   useEffect(() => {
     loadInitialData();
+    return () => {
+      loadGenRef.current += 1;
+    };
   }, [loadInitialData]);
 
   // Lightweight incremental check for newest 25 movies (avoids re-downloading 30MB+ /movies.json on every add)

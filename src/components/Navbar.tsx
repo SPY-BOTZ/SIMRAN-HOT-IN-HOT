@@ -4,7 +4,6 @@ import {
   Crown,
   ExternalLink,
   Film,
-  Heart,
   Menu,
   MessageSquare,
   Search,
@@ -26,7 +25,6 @@ interface NavbarProps {
   onSearchChange: (value: string) => void;
   onNavigate: (section: 'catalog' | 'categories' | 'premium' | 'profile') => void;
   onOpenPremium: () => void;
-  onOpenDonation: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -42,7 +40,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   onSearchChange,
   onNavigate,
   onOpenPremium,
-  onOpenDonation,
 }) => {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -89,7 +86,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               }}
               className="font-display text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
             >
-              SPY MOVIE BOTZ
+              HOT IN HOT VIDEO
             </a>
           </div>
 
@@ -204,7 +201,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
               <div className="flex items-center gap-2">
                 <Film className="h-5 w-5 text-rose-500" />
-                <span className="font-display text-base font-bold text-white">SPY MOVIE BOTZ</span>
+                <span className="font-display text-base font-bold text-white">HOT IN HOT VIDEO</span>
               </div>
               <button
                 type="button"
@@ -282,17 +279,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                 >
                   <User className="h-4 w-4" />
                   Member Profile &amp; Likes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDrawerOpen(false);
-                    onOpenDonation();
-                  }}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium text-rose-300 hover:bg-rose-500/10 transition-colors"
-                >
-                  <Heart className="h-4 w-4" />
-                  Support / Donate
                 </button>
                 <a
                   href={telegramChannelUrl}

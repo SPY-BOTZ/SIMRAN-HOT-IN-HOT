@@ -1,5 +1,5 @@
 """
-Entrypoint for SPY MOVIE BOTZ Koyeb deployment.
+Entrypoint for HOT IN HOT VIDEO Koyeb deployment.
 - Installs uvloop on Linux for maximum streaming & network throughput.
 - Starts aiohttp web server FIRST so Koyeb /health checks pass immediately.
 - Configures Pyrogram with high-concurrency workers, FloodWait auto-sleep, and
@@ -208,7 +208,7 @@ async def main() -> None:
     await runner.setup()
     site = web.TCPSite(runner, host="0.0.0.0", port=Config.PORT, backlog=256)
     await site.start()
-    print(f"SPY MOVIE BOTZ web server listening on 0.0.0.0:{Config.PORT}")
+    print(f"HOT IN HOT VIDEO web server listening on 0.0.0.0:{Config.PORT}")
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -235,7 +235,7 @@ async def main() -> None:
 
     sync_task: asyncio.Task | None = None
     if Config.TMDB_API_KEY:
-        sync_task = asyncio.create_task(catalog_sync_loop(fb, stop_event, interval_sec=60))
+        sync_task = asyncio.create_task(catalog_sync_loop(fb, stop_event, interval_sec=300))
 
     await stop_event.wait()
 

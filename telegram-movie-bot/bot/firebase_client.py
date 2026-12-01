@@ -1,5 +1,5 @@
 """
-Async Firebase Realtime Database REST client for SPY MOVIE BOTZ.
+Async Firebase Realtime Database REST client for HOT IN HOT VIDEO.
 Handles /movies, /categories, /settings (passwords, autoCaption, userSongs),
 /premium_users/{id}, /premium_requests, /comments, /verifications, and /users.
 """

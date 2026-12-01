@@ -84,20 +84,15 @@ def needs_tmdb_sync(item: dict[str, Any]) -> bool:
     if str(item.get("category") or "").strip().lower() == "18+" and not item.get("manualCategory") and not is_adult_18_hint(raw_hint):
         return True
 
+    if item.get("tmdbSynced") or item.get("tmdbSyncedAttempted"):
+        return False
+
     has_cast = bool(str(item.get("cast") or "").strip())
     has_runtime = bool(str(item.get("runtime") or "").strip())
     has_imdb = bool(item.get("imdbRating") or item.get("imdbId"))
     has_lang = bool(str(item.get("language") or "").strip())
     has_quality = bool(str(item.get("quality") or "").strip())
     has_poster = bool(str(item.get("poster") or "").strip())
-
-    if item.get("tmdbSynced") and has_cast and has_runtime and has_imdb and has_lang and has_quality and has_poster:
-        return False
-
-    # Avoid endlessly retrying items that were recently attempted and failed to match
-    synced_at = int(item.get("tmdbSyncedAt") or 0)
-    if synced_at and (int(time.time() * 1000) - synced_at) < 6 * 3600 * 1000 and item.get("tmdbSyncedAttempted"):
-        return False
 
     return not (has_cast and has_runtime and has_imdb and has_lang and has_quality and has_poster)
 
@@ -192,6 +187,7 @@ async def sync_firebase_catalog(
     fb: FirebaseClient,
     force: bool = False,
     max_items: int = 80,
+    tail_only: bool = False,
 ) -> dict[str, int]:
     """Scan Firebase /movies and auto-fetch missing TMDB metadata for indexed records."""
     if _SYNC_LOCK.locked():
@@ -203,7 +199,13 @@ async def sync_firebase_catalog(
             await fb.delete("categories/18_")
         except Exception:
             pass
-        movies_data = await fb.get("movies")
+        if tail_only and not force:
+            movies_data = await fb.get(
+                "movies",
+                params={"orderBy": '"$key"', "limitToLast": max(30, max_items)},
+            )
+        else:
+            movies_data = await fb.get_all_movies()
         if not isinstance(movies_data, dict):
             return {"scanned": 0, "enriched": 0, "skipped": 0}
 
@@ -230,11 +232,10 @@ async def sync_firebase_catalog(
         return {"scanned": len(items), "enriched": enriched, "skipped": len(items) - len(targets)}
 
 
-async def catalog_sync_loop(fb: FirebaseClient, stop_event: asyncio.Event, interval_sec: int = 60) -> None:
-    """Background Firebase catalog sync worker that auto-enriches newly indexed movies."""
-    # Short initial delay so web server & bot finish connecting first
+async def catalog_sync_loop(fb: FirebaseClient, stop_event: asyncio.Event, interval_sec: int = 300) -> None:
+    """Background Firebase catalog sync worker that checks only recent entries without burning bandwidth."""
     try:
-        await asyncio.wait_for(stop_event.wait(), timeout=5)
+        await asyncio.wait_for(stop_event.wait(), timeout=10)
         return
     except asyncio.TimeoutError:
         pass
@@ -242,7 +243,7 @@ async def catalog_sync_loop(fb: FirebaseClient, stop_event: asyncio.Event, inter
     while not stop_event.is_set():
         if Config.TMDB_API_KEY:
             try:
-                await sync_firebase_catalog(fb, force=False, max_items=40)
+                await sync_firebase_catalog(fb, force=False, max_items=40, tail_only=True)
             except Exception as exc:
                 print(f"[CatalogSyncLoopError] {exc}")
 

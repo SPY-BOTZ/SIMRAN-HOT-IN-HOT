@@ -593,7 +593,9 @@ async function syncFirebaseCatalogWithTmdb(force = false): Promise<{ scanned: nu
   catalogSyncInFlight = true;
   lastCatalogSyncAt = now;
   try {
-    const rawMovies = await rtdbGet<Record<string, Record<string, unknown>>>('movies');
+    const rawMovies = force
+      ? await rtdbGet<Record<string, Record<string, unknown>>>('movies')
+      : await rtdbGet<Record<string, Record<string, unknown>>>('movies?orderBy=%22%24key%22&limitToLast=40');
     if (!rawMovies || typeof rawMovies !== 'object') {
       return { scanned: 0, enriched: 0 };
     }
@@ -603,17 +605,13 @@ async function syncFirebaseCatalogWithTmdb(force = false): Promise<{ scanned: nu
     let enriched = 0;
     const targets = entries.filter(([, item]) => {
       if (force) return true;
+      if (item.tmdbSynced || item.tmdbSyncedAttempted) return false;
       const hasMeta =
-        Boolean(item.tmdbSynced) &&
         Boolean(item.cast) &&
         Boolean(item.runtime) &&
         Boolean(item.imdbRating || item.imdbId) &&
         Boolean(item.language) &&
         Boolean(item.quality);
-      const syncedAt = Number(item.tmdbSyncedAt || 0);
-      if (!hasMeta && item.tmdbSyncedAttempted && now - syncedAt < 6 * 3600 * 1000) {
-        return false;
-      }
       return !hasMeta;
     }).slice(0, 25);
 
@@ -910,7 +908,7 @@ async function createApp() {
         const resp = await fetch(apiUrl.toString(), {
           method: 'GET',
           headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; SpyMovieBotz/1.0)',
+            'User-Agent': 'Mozilla/5.0 (compatible; HotInHotVideo/1.0)',
             Accept: 'application/json, text/plain, */*',
           },
         });
@@ -1324,7 +1322,7 @@ async function createApp() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`SPY MOVIE BOTZ web server running on http://0.0.0.0:${PORT}`);
+    console.log(`HOT IN HOT VIDEO web server running on http://0.0.0.0:${PORT}`);
   });
 }
 

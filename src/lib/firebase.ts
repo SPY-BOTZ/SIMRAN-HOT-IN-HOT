@@ -82,7 +82,7 @@ function buildDownloadUrl(
   }
   if (messageId !== undefined && messageId !== null && String(messageId).trim() !== '') {
     const sig = String(raw.sig || raw.signature || 'direct').trim();
-    const safeName = encodeURIComponent(fileName || `spy_movie_${messageId}.mp4`);
+    const safeName = encodeURIComponent(fileName || `hot_video_${messageId}.mp4`);
     return appendChannelParam(`/dl/${sig}/${String(messageId).trim()}/${safeName}`, channelId);
   }
   return buildStreamUrl(raw, messageId, channelId);
@@ -241,7 +241,7 @@ export function normalizeAndMergeMovies(rawMovies: unknown): MovieItem[] {
         tmdbId,
         poster: poster || pickFallbackPoster(cleanTitle),
         backdrop: backdrop || poster || FALLBACK_HERO_BACKDROP,
-        overview: overview || `Stream or download ${cleanTitle} (${year}) in multiple HD qualities directly via SPY MOVIE BOTZ.`,
+        overview: overview || `Stream or download ${cleanTitle} (${year}) in multiple HD qualities directly via HOT IN HOT VIDEO.`,
         caption: caption || undefined,
         createdAt,
         variants: {},
@@ -420,7 +420,7 @@ export function normalizeSongs(rawSongs: unknown): SongTrack[] {
     tracks.push({
       id,
       title,
-      artist: String(rec.artist || 'SPY MOVIE BOTZ').trim(),
+      artist: String(rec.artist || 'HOT IN HOT VIDEO').trim(),
       url,
     });
   }

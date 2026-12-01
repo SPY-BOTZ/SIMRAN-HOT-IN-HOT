@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
-import { Crown, ExternalLink, Heart, MessageSquare, Send } from 'lucide-react';
+import { Crown, ExternalLink, MessageSquare, Send } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 interface FooterProps {
   telegramChannelUrl: string;
   feedbackChannelUrl?: string;
   premiumEnabled?: boolean;
-  onOpenDonation: () => void;
   onOpenPremium: () => void;
 }
 
@@ -14,7 +13,6 @@ export const Footer: React.FC<FooterProps> = ({
   telegramChannelUrl,
   feedbackChannelUrl,
   premiumEnabled = true,
-  onOpenDonation,
   onOpenPremium,
 }) => {
   const [name, setName] = useState('');
@@ -63,7 +61,7 @@ export const Footer: React.FC<FooterProps> = ({
           {/* Brand & Channels */}
           <div className="lg:col-span-5 space-y-4">
             <h2 className="font-display text-xl font-bold tracking-tight text-white">
-              SPY MOVIE BOTZ
+              HOT IN HOT VIDEO
             </h2>
             <p className="text-sm text-zinc-400 leading-relaxed max-w-md">
               Ultra-fast responsive streaming and download portal synced live with our Telegram storage index and Firebase catalog.
@@ -90,14 +88,6 @@ export const Footer: React.FC<FooterProps> = ({
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
-              <button
-                type="button"
-                onClick={onOpenDonation}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 transition-colors"
-              >
-                <Heart className="h-3.5 w-3.5" />
-                Support / Donate
-              </button>
               {premiumEnabled && (
                 <button
                   type="button"
@@ -184,7 +174,7 @@ export const Footer: React.FC<FooterProps> = ({
         </div>
 
         <div className="mt-10 border-t border-white/10 pt-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-zinc-500">
-          <span>© {new Date().getFullYear()} SPY MOVIE BOTZ. All rights reserved.</span>
+          <span>© {new Date().getFullYear()} HOT IN HOT VIDEO. All rights reserved.</span>
           <span>Powered by Telegram Auto-Index &amp; Firebase Realtime Database</span>
         </div>
       </div>
