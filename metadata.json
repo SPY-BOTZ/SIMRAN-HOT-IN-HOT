@@ -1,0 +1,6 @@
+{
+  "name": "SPY MOVIE BOTZ",
+  "description": "High-speed cinematic movie streaming and download web platform synced with Firebase Realtime Database and Telegram auto-indexing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
