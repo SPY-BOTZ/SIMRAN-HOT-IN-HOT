@@ -6,6 +6,7 @@ interface FooterProps {
   telegramChannelUrl: string;
   feedbackChannelUrl?: string;
   premiumEnabled?: boolean;
+  commentNotice?: string;
   onOpenPremium: () => void;
 }
 
@@ -13,6 +14,7 @@ export const Footer: React.FC<FooterProps> = ({
   telegramChannelUrl,
   feedbackChannelUrl,
   premiumEnabled = true,
+  commentNotice,
   onOpenPremium,
 }) => {
   const [name, setName] = useState('');
@@ -61,7 +63,7 @@ export const Footer: React.FC<FooterProps> = ({
           {/* Brand & Channels */}
           <div className="lg:col-span-5 space-y-4">
             <h2 className="font-display text-xl font-bold tracking-tight text-white">
-              HOT IN HOT VIDEO
+              HOT IN HOT
             </h2>
             <p className="text-sm text-zinc-400 leading-relaxed max-w-md">
               Ultra-fast responsive streaming and download portal synced live with our Telegram storage index and Firebase catalog.
@@ -110,7 +112,7 @@ export const Footer: React.FC<FooterProps> = ({
                     Contact &amp; Movie Requests
                   </h3>
                   <p className="mt-1 text-xs text-zinc-400">
-                    Messages submitted here are forwarded straight to our Feedback Channel &amp; Admin on Telegram.
+                    {commentNotice || 'Messages submitted here are forwarded straight to our Feedback Channel & Admin on Telegram.'}
                   </p>
                 </div>
                 {feedbackChannelUrl && (
@@ -174,8 +176,8 @@ export const Footer: React.FC<FooterProps> = ({
         </div>
 
         <div className="mt-10 border-t border-white/10 pt-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-zinc-500">
-          <span>© {new Date().getFullYear()} HOT IN HOT VIDEO. All rights reserved.</span>
-          <span>Powered by Telegram Auto-Index &amp; Firebase Realtime Database</span>
+          <span>© {new Date().getFullYear()} HOT IN HOT. All rights reserved.</span>
+          <span>Powered by Telegram Auto-Index &amp; Cloud Database</span>
         </div>
       </div>
     </footer>

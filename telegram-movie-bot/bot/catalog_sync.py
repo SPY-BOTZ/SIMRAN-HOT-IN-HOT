@@ -78,12 +78,6 @@ def needs_tmdb_sync(item: dict[str, Any]) -> bool:
     if not Config.TMDB_API_KEY:
         return False
 
-    raw_hint = " ".join(
-        str(item.get(k) or "") for k in ("file_name", "fileName", "title", "name", "caption", "genres")
-    )
-    if str(item.get("category") or "").strip().lower() == "18+" and not item.get("manualCategory") and not is_adult_18_hint(raw_hint):
-        return True
-
     if item.get("tmdbSynced") or item.get("tmdbSyncedAttempted"):
         return False
 
@@ -103,6 +97,7 @@ async def sync_movie_entry(
     item: dict[str, Any],
     force: bool = False,
     semaphore: Optional[asyncio.Semaphore] = None,
+    forced_category: str = "",
 ) -> bool:
     """Enrich a single Firebase /movies/{key} entry with TMDB metadata and patch RTDB."""
     raw_name = str(item.get("file_name") or item.get("fileName") or item.get("title") or item.get("name") or "").strip()
@@ -136,9 +131,11 @@ async def sync_movie_entry(
         existing_cat = str(item.get("category") or "").strip()
         is_18_hint = is_adult_18_hint(f"{raw_name} {caption} {item.get('genres') or ''}")
         preserve_cat = bool(item.get("manualCategory") and existing_cat)
-        if preserve_cat:
+        if forced_category:
+            resolved_cat = forced_category
+        elif preserve_cat:
             resolved_cat = "18+" if existing_cat.lower() in ("18", "18+", "adult", "adult++") else existing_cat
-        elif is_18_hint:
+        elif is_18_hint or existing_cat.lower() in ("18", "18+", "adult", "adult++"):
             resolved_cat = "18+"
         else:
             resolved_cat = meta["category"] or "Bollywood"
@@ -150,6 +147,7 @@ async def sync_movie_entry(
             "originalLanguage": meta["originalLanguage"] or item.get("originalLanguage") or meta["language"],
             "quality": item.get("quality") or meta["quality"],
             "category": resolved_cat,
+            "manualCategory": bool(preserve_cat or forced_category or resolved_cat == "18+"),
             "genres": meta["genres"] or item.get("genres") or resolved_cat,
             "country": meta["country"] or item.get("country") or "",
             "cast": meta["cast"] or item.get("cast") or "",
@@ -200,10 +198,7 @@ async def sync_firebase_catalog(
         except Exception:
             pass
         if tail_only and not force:
-            movies_data = await fb.get(
-                "movies",
-                params={"orderBy": '"$key"', "limitToLast": max(30, max_items)},
-            )
+            movies_data = await fb.get_catalog_page(tail=max(25, max_items))
         else:
             movies_data = await fb.get_all_movies()
         if not isinstance(movies_data, dict):
@@ -222,9 +217,24 @@ async def sync_firebase_catalog(
         if not targets:
             return {"scanned": len(items), "enriched": 0, "skipped": len(items)}
 
+        forced_cat = ""
+        try:
+            settings = await fb.get_settings()
+            if isinstance(settings, dict):
+                if settings.get("adultMode") is True:
+                    forced_cat = "18+"
+                elif str(settings.get("defaultCategory") or "").strip():
+                    raw_def = str(settings.get("defaultCategory") or "").strip()
+                    forced_cat = "18+" if raw_def.lower() in ("18", "18+", "adult", "adult++") else raw_def
+        except Exception:
+            pass
+
         sem = asyncio.Semaphore(4)
         results = await asyncio.gather(
-            *(sync_movie_entry(fb, key, rec, force=force, semaphore=sem) for key, rec in targets),
+            *(
+                sync_movie_entry(fb, key, rec, force=force, semaphore=sem, forced_category=forced_cat)
+                for key, rec in targets
+            ),
             return_exceptions=True,
         )
         enriched = sum(1 for res in results if res is True)
@@ -232,10 +242,10 @@ async def sync_firebase_catalog(
         return {"scanned": len(items), "enriched": enriched, "skipped": len(items) - len(targets)}
 
 
-async def catalog_sync_loop(fb: FirebaseClient, stop_event: asyncio.Event, interval_sec: int = 300) -> None:
+async def catalog_sync_loop(fb: FirebaseClient, stop_event: asyncio.Event, interval_sec: int = 600) -> None:
     """Background Firebase catalog sync worker that checks only recent entries without burning bandwidth."""
     try:
-        await asyncio.wait_for(stop_event.wait(), timeout=10)
+        await asyncio.wait_for(stop_event.wait(), timeout=20)
         return
     except asyncio.TimeoutError:
         pass
@@ -243,7 +253,7 @@ async def catalog_sync_loop(fb: FirebaseClient, stop_event: asyncio.Event, inter
     while not stop_event.is_set():
         if Config.TMDB_API_KEY:
             try:
-                await sync_firebase_catalog(fb, force=False, max_items=40, tail_only=True)
+                await sync_firebase_catalog(fb, force=False, max_items=25, tail_only=True)
             except Exception as exc:
                 print(f"[CatalogSyncLoopError] {exc}")
 

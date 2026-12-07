@@ -1,5 +1,5 @@
 """
-Environment-driven configuration for HOT IN HOT VIDEO (Koyeb Ready).
+Environment-driven configuration for HOT IN HOT (Koyeb Ready).
 All credentials, URLs, payment details, and admin IDs are loaded strictly from environment variables.
 """
 
@@ -82,7 +82,15 @@ class Config:
     # TMDB Auto-Cataloging
     TMDB_API_KEY: str = os.getenv("TMDB_API_KEY", "").strip()
 
-    # Firebase Realtime Database
+    # MongoDB (Primary DB when MONGODB_URI is set)
+    MONGODB_URI: str = (
+        os.getenv("MONGODB_URI", "").strip()
+        or os.getenv("MONGO_URL", "").strip()
+        or os.getenv("MONGO_URI", "").strip()
+    )
+    MONGODB_DB_NAME: str = os.getenv("MONGODB_DB_NAME", "hotinhot").strip() or "hotinhot"
+
+    # Firebase Realtime Database (Fallback when MONGODB_URI is empty)
     FIREBASE_DB_URL: str = os.getenv(
         "FIREBASE_DB_URL",
         "https://spy-movie-botz-default-rtdb.firebaseio.com",

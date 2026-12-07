@@ -172,7 +172,7 @@ export const AccessGateModal: React.FC<AccessGateModalProps> = ({
       setQrDataUrl('');
       return;
     }
-    generateUpiQrDataUrl(config.upiId, selectedPlan.price, `HOT IN HOT VIDEO ${selectedPlan.label}`)
+    generateUpiQrDataUrl(config.upiId, selectedPlan.price, `HOT IN HOT ${selectedPlan.label}`)
       .then((url) => {
         if (!cancelled) setQrDataUrl(url);
       })
@@ -317,7 +317,7 @@ export const AccessGateModal: React.FC<AccessGateModalProps> = ({
   const buildProofMessage = () => {
     if (!selectedPlan) return '';
     return [
-      `Hello Admin, I have paid ₹${selectedPlan.price} for HOT IN HOT VIDEO (${selectedPlan.label} - ${selectedPlan.days} Days).`,
+      `Hello Admin, I have paid ₹${selectedPlan.price} for HOT IN HOT (${selectedPlan.label} - ${selectedPlan.days} Days).`,
       payerName ? `Name: ${payerName}` : '',
       payerEmail ? `Email: ${payerEmail}` : '',
       utr ? `UTR/Ref: ${utr}` : '',
@@ -342,7 +342,7 @@ export const AccessGateModal: React.FC<AccessGateModalProps> = ({
   const qrSource = resolvedCustomSrc || qrDataUrl;
   const isAsyncQrLoading = customQrStatus === 'loading' && !qrSource;
   const upiPayUri = selectedPlan
-    ? buildUpiPayUri(config.upiId, selectedPlan.price, `HOT IN HOT VIDEO ${selectedPlan.label}`)
+    ? buildUpiPayUri(config.upiId, selectedPlan.price, `HOT IN HOT ${selectedPlan.label}`)
     : '';
 
   return (
@@ -412,7 +412,7 @@ export const AccessGateModal: React.FC<AccessGateModalProps> = ({
               )
             ) : (
               <div className="rounded-xl border border-white/10 bg-black/40 p-6 text-sm text-zinc-300 leading-relaxed">
-                Click <strong>Verify Now (12 Hours Free)</strong>, complete the shortlink steps, and you will automatically return to HOT IN HOT VIDEO with 12 hours of unlimited streaming and downloads unlocked.
+                Click <strong>Verify Now (12 Hours Free)</strong>, complete the shortlink steps, and you will automatically return to HOT IN HOT with 12 hours of unlimited streaming and downloads unlocked.
               </div>
             )}
           </div>

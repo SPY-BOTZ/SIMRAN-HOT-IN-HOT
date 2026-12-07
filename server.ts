@@ -4,8 +4,16 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import express, { Request, Response } from 'express';
+import { MongoClient, Db } from 'mongodb';
 
 const PORT = Number(process.env.PORT) || 3000;
+const MONGODB_URI = (
+  process.env.MONGODB_URI ||
+  process.env.MONGO_URL ||
+  process.env.MONGO_URI ||
+  ''
+).trim();
+const MONGODB_DB_NAME = (process.env.MONGODB_DB_NAME || 'hotinhot').trim() || 'hotinhot';
 const FIREBASE_DB_URL = (process.env.FIREBASE_DB_URL || 'https://spy-movie-botz-default-rtdb.firebaseio.com').replace(/\/+$/, '');
 const FIREBASE_SECRET = process.env.FIREBASE_DATABASE_SECRET || '';
 const BOT_TOKEN = process.env.BOT_TOKEN || '';
@@ -137,6 +145,65 @@ function isSafeExternalUrl(rawUrl: string): boolean {
   }
 }
 
+let mongoClientPromise: Promise<Db | null> | null = null;
+
+async function getMongoDb(): Promise<Db | null> {
+  if (!MONGODB_URI) return null;
+  if (!mongoClientPromise) {
+    const client = new MongoClient(MONGODB_URI, {
+      serverSelectionTimeoutMS: 8000,
+      connectTimeoutMS: 8000,
+    });
+    mongoClientPromise = client
+      .connect()
+      .then((connected) => connected.db(MONGODB_DB_NAME))
+      .catch((err) => {
+        console.error('[MongoError] Connection failed:', err instanceof Error ? err.message : err);
+        mongoClientPromise = null;
+        return null;
+      });
+  }
+  return mongoClientPromise;
+}
+
+function getDbMode(): 'mongodb' | 'firebase' {
+  return MONGODB_URI ? 'mongodb' : 'firebase';
+}
+
+function sanitizeMongoValue(val: unknown): unknown {
+  if (Array.isArray(val)) {
+    return val.map(sanitizeMongoValue);
+  }
+  if (val && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (k.startsWith('$') || k === '_id') continue;
+      out[k] = sanitizeMongoValue(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+function stripMongoId(doc: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!doc) return null;
+  const copy: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(doc)) {
+    if (k !== '_id') copy[k] = v;
+  }
+  return copy;
+}
+
+function splitRtdbPath(subPath: string): { parts: string[]; query: URLSearchParams } {
+  const [rawPath, rawQuery = ''] = subPath.split('?');
+  const parts = rawPath
+    .replace(/^\/+/, '')
+    .replace(/\.json$/, '')
+    .split('/')
+    .filter(Boolean);
+  return { parts, query: new URLSearchParams(rawQuery) };
+}
+
 function buildRtdbUrl(subPath: string): string {
   const clean = subPath.replace(/^\/+/, '').replace(/\.json$/, '');
   const base = `${FIREBASE_DB_URL}/${clean}.json`;
@@ -144,6 +211,52 @@ function buildRtdbUrl(subPath: string): string {
 }
 
 async function rtdbGet<T = unknown>(subPath: string): Promise<T | null> {
+  const db = await getMongoDb();
+  if (db) {
+    try {
+      const { parts, query } = splitRtdbPath(subPath);
+      if (parts.length === 0) return null;
+      const colName = parts[0];
+      if (colName === 'settings') {
+        const doc = (await db.collection<{ _id: string }>('settings').findOne({ _id: 'global' })) as Record<string, unknown> | null;
+        let cur: unknown = stripMongoId(doc) || {};
+        for (const seg of parts.slice(1)) {
+          if (cur && typeof cur === 'object' && seg in (cur as Record<string, unknown>)) {
+            cur = (cur as Record<string, unknown>)[seg];
+          } else {
+            return null;
+          }
+        }
+        return cur as T;
+      }
+      const col = db.collection<{ _id: string }>(colName);
+      if (parts.length === 1) {
+        const limitToLast = Number(query.get('limitToLast') || 0);
+        const cursor = col.find({}).sort({ _id: limitToLast > 0 ? -1 : 1 });
+        if (limitToLast > 0) cursor.limit(limitToLast);
+        const docs = await cursor.toArray();
+        if (limitToLast > 0) docs.reverse();
+        const result: Record<string, unknown> = {};
+        for (const d of docs) {
+          result[String(d._id)] = stripMongoId(d as unknown as Record<string, unknown>);
+        }
+        return result as T;
+      }
+      const doc = (await col.findOne({ _id: parts[1] })) as Record<string, unknown> | null;
+      if (!doc) return null;
+      let cur: unknown = stripMongoId(doc);
+      for (const seg of parts.slice(2)) {
+        if (cur && typeof cur === 'object' && seg in (cur as Record<string, unknown>)) {
+          cur = (cur as Record<string, unknown>)[seg];
+        } else {
+          return null;
+        }
+      }
+      return cur as T;
+    } catch {
+      return null;
+    }
+  }
   try {
     const res = await fetch(buildRtdbUrl(subPath), { method: 'GET' });
     if (!res.ok) return null;
@@ -154,6 +267,43 @@ async function rtdbGet<T = unknown>(subPath: string): Promise<T | null> {
 }
 
 async function rtdbPut(subPath: string, payload: unknown): Promise<boolean> {
+  const db = await getMongoDb();
+  if (db) {
+    try {
+      const { parts } = splitRtdbPath(subPath);
+      if (parts.length === 0) return false;
+      const colName = parts[0];
+      if (colName === 'settings') {
+        if (parts.length === 1) {
+          const clean = (sanitizeMongoValue(payload) as Record<string, unknown>) || {};
+          await db.collection<{ _id: string }>('settings').replaceOne({ _id: 'global' }, { _id: 'global', ...clean }, { upsert: true });
+          return true;
+        }
+        await db.collection<{ _id: string }>('settings').updateOne(
+          { _id: 'global' },
+          { $set: { [parts.slice(1).join('.')]: sanitizeMongoValue(payload) } },
+          { upsert: true }
+        );
+        return true;
+      }
+      if (parts.length === 2) {
+        const clean = (sanitizeMongoValue(payload) as Record<string, unknown>) || {};
+        await db.collection<{ _id: string }>(colName).replaceOne({ _id: parts[1] }, { _id: parts[1], ...clean }, { upsert: true });
+        return true;
+      }
+      if (parts.length > 2) {
+        await db.collection<{ _id: string }>(colName).updateOne(
+          { _id: parts[1] },
+          { $set: { [parts.slice(2).join('.')]: sanitizeMongoValue(payload) } },
+          { upsert: true }
+        );
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
   try {
     const res = await fetch(buildRtdbUrl(subPath), {
       method: 'PUT',
@@ -167,6 +317,28 @@ async function rtdbPut(subPath: string, payload: unknown): Promise<boolean> {
 }
 
 async function rtdbPatch(subPath: string, payload: unknown): Promise<boolean> {
+  const db = await getMongoDb();
+  if (db) {
+    try {
+      const { parts } = splitRtdbPath(subPath);
+      if (parts.length === 0 || !payload || typeof payload !== 'object') return false;
+      const colName = parts[0];
+      const setDoc: Record<string, unknown> = {};
+      const prefix = colName === 'settings' ? parts.slice(1).join('.') : parts.slice(2).join('.');
+      for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
+        const keyPath = [prefix, k].filter(Boolean).join('.').replace(/\//g, '.');
+        if (!keyPath || keyPath.startsWith('$')) continue;
+        setDoc[keyPath] = sanitizeMongoValue(v);
+      }
+      if (Object.keys(setDoc).length === 0) return true;
+      const docId = colName === 'settings' ? 'global' : parts[1];
+      if (!docId) return false;
+      await db.collection<{ _id: string }>(colName).updateOne({ _id: docId }, { $set: setDoc }, { upsert: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
   try {
     const res = await fetch(buildRtdbUrl(subPath), {
       method: 'PATCH',
@@ -180,6 +352,38 @@ async function rtdbPatch(subPath: string, payload: unknown): Promise<boolean> {
 }
 
 async function rtdbPost(subPath: string, payload: unknown): Promise<string | null> {
+  const db = await getMongoDb();
+  if (db) {
+    try {
+      const { parts } = splitRtdbPath(subPath);
+      if (parts.length === 0) return null;
+      const newId = `m_${String(Date.now()).padStart(13, '0')}_${crypto.randomBytes(4).toString('hex')}`;
+      const colName = parts[0];
+      if (colName === 'settings') {
+        const keyPath = [...parts.slice(1), newId].join('.');
+        await db.collection<{ _id: string }>('settings').updateOne(
+          { _id: 'global' },
+          { $set: { [keyPath]: sanitizeMongoValue(payload) } },
+          { upsert: true }
+        );
+        return newId;
+      }
+      if (parts.length === 1) {
+        const clean = (sanitizeMongoValue(payload) as Record<string, unknown>) || {};
+        await db.collection<{ _id: string }>(colName).insertOne({ _id: newId, ...clean });
+        return newId;
+      }
+      const keyPath = [...parts.slice(2), newId].join('.');
+      await db.collection<{ _id: string }>(colName).updateOne(
+        { _id: parts[1] },
+        { $set: { [keyPath]: sanitizeMongoValue(payload) } },
+        { upsert: true }
+      );
+      return newId;
+    } catch {
+      return null;
+    }
+  }
   try {
     const res = await fetch(buildRtdbUrl(subPath), {
       method: 'POST',
@@ -685,7 +889,90 @@ async function createApp() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/health', (_req: Request, res: Response) => {
-    res.json({ status: 'ok', service: 'spy-movie-botz-web', timestamp: Date.now() });
+    res.json({ status: 'ok', service: 'hot-in-hot-web', dbMode: getDbMode(), timestamp: Date.now() });
+  });
+
+  app.get('/api/catalog', async (req: Request, res: Response) => {
+    const tail = Math.max(0, Math.min(100, Number(req.query.tail || 0) || 0));
+    const limit = Math.max(0, Math.min(1000, Number(req.query.limit || 0) || 0));
+    const before = Math.max(0, Number(req.query.before || 0) || 0);
+
+    const db = await getMongoDb();
+    let movies: Record<string, Record<string, unknown>> = {};
+    let nextBefore = 0;
+
+    if (db) {
+      const col = db.collection<{ _id: string; createdAt?: number }>('movies');
+      if (tail > 0) {
+        const docs = await col.find({}).sort({ createdAt: -1 }).limit(tail).toArray();
+        for (const d of docs) {
+          movies[String(d._id)] = stripMongoId(d as unknown as Record<string, unknown>) || {};
+        }
+        return res.json({ ok: true, dbMode: 'mongodb', movies });
+      }
+      const query = before > 0 ? { createdAt: { $lt: before } } : {};
+      const cursor = col.find(query).sort({ createdAt: -1 });
+      if (limit > 0) cursor.limit(limit);
+      const docs = await cursor.toArray();
+      for (const d of docs) {
+        movies[String(d._id)] = stripMongoId(d as unknown as Record<string, unknown>) || {};
+      }
+      if (limit > 0 && docs.length >= limit) {
+        const pos = docs.map((d) => Number(d.createdAt || 0)).filter((n) => n > 0);
+        if (pos.length > 0) nextBefore = Math.min(...pos);
+      }
+    } else if (tail > 0) {
+      movies = (await rtdbGet<Record<string, Record<string, unknown>>>(`movies?orderBy=%22%24key%22&limitToLast=${tail}`)) || {};
+      return res.json({ ok: true, dbMode: 'firebase', movies });
+    } else {
+      movies = (await rtdbGet<Record<string, Record<string, unknown>>>('movies')) || {};
+    }
+
+    if (before > 0) {
+      return res.json({ ok: true, dbMode: getDbMode(), movies, nextBefore });
+    }
+
+    const [categories, rawSettings] = await Promise.all([
+      rtdbGet<Record<string, unknown>>('categories'),
+      rtdbGet<Record<string, unknown>>('settings'),
+    ]);
+
+    const safeKeys = [
+      'baseUrl',
+      'botUsername',
+      'upiId',
+      'paymentQrUrl',
+      'paymentQrImageUrl',
+      'howToVerifyUrl',
+      'howToVerifyVideoUrl',
+      'adminWhatsappNumber',
+      'adminTelegramUsername',
+      'telegramChannelUrl',
+      'instagramUrl',
+      'feedbackChannelUrl',
+      'premiumEnabled',
+      'verificationEnabled',
+      'freeDelayDays',
+      'freeDelayUpdatedAt',
+      'passwordUpdatedAt',
+      'userSongs',
+      'commentNotice',
+    ];
+    const safeSettings: Record<string, unknown> = {};
+    if (rawSettings && typeof rawSettings === 'object') {
+      for (const k of safeKeys) {
+        if (k in rawSettings) safeSettings[k] = rawSettings[k];
+      }
+    }
+
+    return res.json({
+      ok: true,
+      dbMode: getDbMode(),
+      movies,
+      categories: categories || {},
+      settings: safeSettings,
+      nextBefore,
+    });
   });
 
   app.post('/api/catalog/sync', async (_req: Request, res: Response) => {
@@ -732,6 +1019,8 @@ async function createApp() {
       botUsername: String(settings?.botUsername || BOT_USERNAME || '').replace(/^@/, ''),
       baseUrl: String(settings?.baseUrl || (BASE_URL && !BASE_URL.includes('MY_APP_URL') ? BASE_URL : '') || '').replace(/\/+$/, ''),
       firebaseDbUrl: FIREBASE_DB_URL,
+      dbMode: getDbMode(),
+      commentNotice: String(settings?.commentNotice || ''),
     });
   });
 
@@ -908,7 +1197,7 @@ async function createApp() {
         const resp = await fetch(apiUrl.toString(), {
           method: 'GET',
           headers: {
-            'User-Agent': 'Mozilla/5.0 (compatible; HotInHotVideo/1.0)',
+            'User-Agent': 'Mozilla/5.0 (compatible; HotInHot/1.0)',
             Accept: 'application/json, text/plain, */*',
           },
         });
@@ -1322,7 +1611,7 @@ async function createApp() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`HOT IN HOT VIDEO web server running on http://0.0.0.0:${PORT}`);
+    console.log(`HOT IN HOT web server running on http://0.0.0.0:${PORT}`);
   });
 }
 

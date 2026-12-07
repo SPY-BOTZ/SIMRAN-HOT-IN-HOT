@@ -1,5 +1,5 @@
 """
-Async Firebase Realtime Database REST client for HOT IN HOT VIDEO.
+Async Firebase Realtime Database REST client for HOT IN HOT.
 Handles /movies, /categories, /settings (passwords, autoCaption, userSongs),
 /premium_users/{id}, /premium_requests, /comments, /verifications, and /users.
 """
@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 from .config import Config
+from .mongo_client import MOTOR_AVAILABLE, MongoStore, mask_mongo_uri
 
 
 class FirebaseClient:
@@ -20,6 +21,43 @@ class FirebaseClient:
         self._session: Optional[aiohttp.ClientSession] = None
         self.last_error: str = ""
         self._known_categories: set[str] = set()
+        self._mongo: Optional[MongoStore] = None
+        if Config.MONGODB_URI and MOTOR_AVAILABLE:
+            try:
+                self._mongo = MongoStore(Config.MONGODB_URI, Config.MONGODB_DB_NAME)
+                print(f"[DB] MongoDB backend initialized: {mask_mongo_uri(Config.MONGODB_URI)} (db={Config.MONGODB_DB_NAME})")
+            except Exception as exc:
+                print(f"[DBWarning] Failed to initialize MongoDB, falling back to Firebase: {exc}")
+                self._mongo = None
+
+    @property
+    def db_mode(self) -> str:
+        return "mongodb" if self._mongo is not None else "firebase"
+
+    async def init_db(self) -> None:
+        if self._mongo is not None:
+            try:
+                await self._mongo.ping()
+                print(f"[DB] MongoDB ping OK (db={self._mongo.db_name})")
+            except Exception as exc:
+                print(f"[DBError] MongoDB ping failed ({exc}); check MONGODB_URI")
+
+    async def switch_to_mongo(self, uri: str, db_name: str = "") -> tuple[bool, str]:
+        if not MOTOR_AVAILABLE:
+            return False, "motor/dnspython not installed on server."
+        target_db = (db_name or Config.MONGODB_DB_NAME or "hotinhot").strip()
+        candidate = MongoStore(uri.strip(), target_db)
+        try:
+            await candidate.ping()
+        except Exception as exc:
+            await candidate.close()
+            return False, str(exc)
+        old = self._mongo
+        self._mongo = candidate
+        self._known_categories.clear()
+        if old is not None:
+            await old.close()
+        return True, mask_mongo_uri(uri)
 
     async def get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -29,6 +67,8 @@ class FirebaseClient:
         return self._session
 
     async def close(self) -> None:
+        if self._mongo is not None:
+            await self._mongo.close()
         if self._session and not self._session.closed:
             await self._session.close()
 
@@ -95,24 +135,44 @@ class FirebaseClient:
         return 0, None, last_err
 
     async def get(self, path: str, params: Optional[dict[str, Any]] = None) -> Any:
+        if self._mongo is not None:
+            res = await self._mongo.get(path, params=params)
+            self.last_error = self._mongo.last_error
+            return res
         status, body, _ = await self._request_json("GET", path, params=params, retries=2)
         return body if status == 200 else None
 
     async def put(self, path: str, data: Any) -> bool:
+        if self._mongo is not None:
+            ok = await self._mongo.put(path, data)
+            self.last_error = self._mongo.last_error
+            return ok
         status, _, _ = await self._request_json("PUT", path, data=data, retries=2)
         return status in (200, 204)
 
     async def patch(self, path: str, data: dict[str, Any]) -> bool:
+        if self._mongo is not None:
+            ok = await self._mongo.patch(path, data)
+            self.last_error = self._mongo.last_error
+            return ok
         status, _, _ = await self._request_json("PATCH", path, data=data, retries=2)
         return status in (200, 204)
 
     async def post(self, path: str, data: Any) -> Optional[str]:
+        if self._mongo is not None:
+            res_id = await self._mongo.post(path, data)
+            self.last_error = self._mongo.last_error
+            return res_id
         status, body, _ = await self._request_json("POST", path, data=data, retries=2)
         if status in (200, 201) and isinstance(body, dict):
             return body.get("name")
         return None
 
     async def delete(self, path: str) -> bool:
+        if self._mongo is not None:
+            ok = await self._mongo.delete(path)
+            self.last_error = self._mongo.last_error
+            return ok
         status, _, _ = await self._request_json("DELETE", path, retries=1)
         return status in (200, 204)
 
@@ -491,6 +551,23 @@ class FirebaseClient:
     async def save_comment(self, record: dict[str, Any]) -> Optional[str]:
         return await self.post("comments", record)
 
+    async def get_recent_comments(self, limit: int = 20) -> list[tuple[str, dict[str, Any]]]:
+        data = await self.get("comments")
+        if not isinstance(data, dict):
+            return []
+        entries = [(k, v) for k, v in data.items() if isinstance(v, dict)]
+        entries.sort(key=lambda pair: int(pair[1].get("createdAt") or 0), reverse=True)
+        return entries[:limit]
+
+    async def delete_comment(self, comment_id: str) -> bool:
+        clean_id = str(comment_id or "").strip()
+        if not clean_id:
+            return False
+        return await self.delete(f"comments/{clean_id}")
+
+    async def clear_comments(self) -> bool:
+        return await self.delete("comments")
+
     async def save_verification(self, token: str, record: dict[str, Any]) -> bool:
         return await self.put(f"verifications/{token}", record)
 
@@ -648,4 +725,113 @@ class FirebaseClient:
         entries = [v for v in data.values() if isinstance(v, dict)]
         entries.sort(key=lambda item: int(item.get("createdAt") or 0), reverse=True)
         return entries[:limit]
+
+    async def get_catalog_page(
+        self,
+        limit: int = 0,
+        before_created_at: int = 0,
+        tail: int = 0,
+    ) -> dict[str, dict[str, Any]]:
+        if self._mongo is not None:
+            return await self._mongo.get_catalog_page(
+                limit=limit,
+                before_created_at=before_created_at,
+                tail=tail,
+            )
+        if tail > 0:
+            data = await self.get("movies", params={"orderBy": '"$key"', "limitToLast": tail})
+            return data if isinstance(data, dict) else {}
+        return await self.get_all_movies()
+
+    async def get_db_stats(self) -> dict[str, Any]:
+        if self._mongo is not None:
+            counts = await self._mongo.get_counts()
+            return {
+                "mode": "mongodb",
+                "dbName": self._mongo.db_name,
+                "uriMasked": mask_mongo_uri(self._mongo.uri),
+                "counts": counts,
+            }
+        return {
+            "mode": "firebase",
+            "firebaseUrl": self.base_url,
+            "counts": {},
+        }
+
+    async def migrate_from_firebase(self, source_fb_url: str, source_secret: str = "") -> dict[str, int]:
+        if self._mongo is None:
+            raise RuntimeError("MongoDB is not connected. Set MONGODB_URI or run /setmongo first.")
+        fb_base = source_fb_url.strip().rstrip("/")
+        if not fb_base.startswith(("http://", "https://")):
+            raise ValueError("Invalid Firebase RTDB URL.")
+
+        session = await self.get_session()
+
+        async def _fb_fetch(path: str, params: Optional[dict[str, Any]] = None) -> Any:
+            q: dict[str, Any] = dict(params or {})
+            if source_secret:
+                q["auth"] = source_secret
+            url = f"{fb_base}/{path.strip('/')}.json"
+            if q:
+                url = f"{url}?{urlencode(q)}"
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    err_body = (await resp.text())[:180]
+                    raise RuntimeError(f"Firebase /{path} HTTP {resp.status}: {err_body}")
+                return await resp.json()
+
+        stats: dict[str, int] = {}
+
+        # 1. Chunked migration for /movies (supports 10,000+ entries safely)
+        movies_migrated = 0
+        start_key: Optional[str] = None
+        chunk_size = 1000
+        while True:
+            p: dict[str, Any] = {
+                "orderBy": '"$key"',
+                "limitToFirst": chunk_size + (1 if start_key else 0),
+            }
+            if start_key:
+                p["startAt"] = f'"{start_key}"'
+            chunk = await _fb_fetch("movies", params=p)
+            if not isinstance(chunk, dict) or not chunk:
+                break
+            keys = sorted(chunk.keys())
+            if start_key and keys and keys[0] == start_key:
+                keys = keys[1:]
+            if not keys:
+                break
+            sub_dict = {k: chunk[k] for k in keys if isinstance(chunk.get(k), dict)}
+            if sub_dict:
+                movies_migrated += await self._mongo.upsert_collection_dict("movies", sub_dict)
+            if len(keys) < chunk_size:
+                break
+            start_key = keys[-1]
+        stats["movies"] = movies_migrated
+
+        # 2. Migrate smaller collections cleanly
+        for col_name in (
+            "categories",
+            "settings",
+            "users",
+            "premium_users",
+            "premium_requests",
+            "bot_users",
+            "comments",
+            "login_logs",
+            "verifications",
+        ):
+            try:
+                raw = await _fb_fetch(col_name)
+                if isinstance(raw, dict) and raw:
+                    stats[col_name] = await self._mongo.upsert_collection_dict(col_name, raw)
+                else:
+                    stats[col_name] = 0
+            except Exception as exc:
+                print(f"[MigrateSkip] /{col_name}: {exc}")
+                stats[col_name] = 0
+
+        await self._mongo.ensure_indexes()
+        return stats
+
 

@@ -1,1 +1,1 @@
-"""HOT IN HOT VIDEO package."""
+"""HOT IN HOT package."""

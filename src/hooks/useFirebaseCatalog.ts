@@ -25,6 +25,8 @@ const DEFAULT_CONFIG: PublicRuntimeConfig = {
   botUsername: '',
   baseUrl: '',
   firebaseDbUrl: DEFAULT_FIREBASE_DB_URL,
+  dbMode: 'firebase',
+  commentNotice: '',
 };
 
 function mergeConfigFromSettings(
@@ -46,7 +48,7 @@ function mergeConfigFromSettings(
 
   return {
     ...base,
-    passwordRequired: Boolean(pass) || base.passwordRequired,
+    passwordRequired: Boolean(pass) || Boolean(settingsData.hasPassword) || base.passwordRequired,
     passwordUpdatedAt: updatedAt || base.passwordUpdatedAt,
     premiumEnabled:
       typeof settingsData.premiumEnabled === 'boolean'
@@ -68,6 +70,10 @@ function mergeConfigFromSettings(
     botUsername: str(settingsData.botUsername).replace(/^@/, '') || base.botUsername,
     baseUrl: rtdbBase || base.baseUrl,
     firebaseDbUrl: dbUrl || base.firebaseDbUrl,
+    commentNotice:
+      typeof settingsData.commentNotice === 'string'
+        ? settingsData.commentNotice.trim()
+        : base.commentNotice,
   };
 }
 
@@ -103,8 +109,13 @@ export function useFirebaseCatalog() {
     const gen = ++loadGenRef.current;
     setLoading(true);
     setError(null);
-    let dbUrl = DEFAULT_FIREBASE_DB_URL;
-    let resolvedConfig = DEFAULT_CONFIG;
+    const viteEnvDb = (
+      (import.meta as unknown as { env?: Record<string, string> })?.env?.VITE_FIREBASE_DB_URL || ''
+    )
+      .trim()
+      .replace(/\/+$/, '');
+    let dbUrl = viteEnvDb || DEFAULT_FIREBASE_DB_URL;
+    let resolvedConfig = { ...DEFAULT_CONFIG, firebaseDbUrl: dbUrl };
     let gotApiConfig = false;
 
     try {
@@ -121,9 +132,96 @@ export function useFirebaseCatalog() {
         setConfig(resolvedConfig);
       }
     } catch {
-      // Keep default config and hydrate from Firebase /settings
+      // Keep default config and hydrate from Firebase /settings if available
     }
 
+    // MongoDB backend mode: load paginated catalog directly from /api/catalog (no Firebase calls needed)
+    if (resolvedConfig.dbMode === 'mongodb') {
+      try {
+        const firstPageSize = 400;
+        const catRes = await apiFetch(`/api/catalog?limit=${firstPageSize}`);
+        if (gen !== loadGenRef.current) return;
+        if (!catRes.ok) {
+          setError(`Unable to load catalog from MongoDB server (HTTP ${catRes.status}). Tap Retry Sync.`);
+          setLoading(false);
+          return;
+        }
+        const payload = (await catRes.json()) as {
+          ok?: boolean;
+          movies?: Record<string, Record<string, unknown>>;
+          categories?: unknown;
+          settings?: Record<string, unknown>;
+          nextBefore?: number;
+        };
+        if (gen !== loadGenRef.current) return;
+
+        let rawCats: unknown = payload.categories || null;
+        if (payload.settings && typeof payload.settings === 'object') {
+          setRawSettings(payload.settings);
+          setSongs(normalizeSongs(payload.settings.userSongs));
+          const mergedCfg = mergeConfigFromSettings(resolvedConfig, payload.settings, dbUrl);
+          setConfig(mergedCfg);
+        }
+
+        const accumulated: Record<string, Record<string, unknown>> = {};
+        if (payload.movies && typeof payload.movies === 'object') {
+          for (const [k, v] of Object.entries(payload.movies)) {
+            if (v && typeof v === 'object') {
+              accumulated[k] = v;
+            }
+          }
+        }
+
+        rawMoviesMapRef.current = { ...accumulated };
+        const initialMovies = normalizeAndMergeMovies(accumulated);
+        setMovies(initialMovies);
+        setCategories(normalizeCategories(rawCats, initialMovies));
+        triggerMetadataSyncIfNeeded(accumulated);
+        setLoading(false);
+
+        // Progressively backfill older MongoDB chunks
+        let beforeCursor = Number(payload.nextBefore || 0);
+        for (let page = 0; page < 25 && beforeCursor > 0; page += 1) {
+          if (gen !== loadGenRef.current) return;
+          try {
+            const pageRes = await apiFetch(`/api/catalog?limit=600&before=${beforeCursor}`);
+            if (!pageRes.ok) break;
+            const pageJson = (await pageRes.json()) as {
+              movies?: Record<string, Record<string, unknown>>;
+              nextBefore?: number;
+            };
+            if (!pageJson.movies || typeof pageJson.movies !== 'object') break;
+            let added = 0;
+            for (const [k, v] of Object.entries(pageJson.movies)) {
+              if (v && typeof v === 'object' && !accumulated[k]) {
+                accumulated[k] = v;
+                added += 1;
+              }
+            }
+            if (added === 0) break;
+            if (gen !== loadGenRef.current) return;
+            rawMoviesMapRef.current = { ...accumulated };
+            const updatedMovies = normalizeAndMergeMovies(accumulated);
+            setMovies(updatedMovies);
+            setCategories(normalizeCategories(rawCats, updatedMovies));
+            const nextCur = Number(pageJson.nextBefore || 0);
+            if (!nextCur || nextCur >= beforeCursor) break;
+            beforeCursor = nextCur;
+          } catch {
+            break;
+          }
+        }
+        return;
+      } catch {
+        if (gen === loadGenRef.current) {
+          setError('Unable to reach the MongoDB catalog API right now. Please tap Retry Sync.');
+          setLoading(false);
+        }
+        return;
+      }
+    }
+
+    // Default Firebase RTDB mode
     try {
       const firstPageSize = 300;
       const [firstMoviesRes, catsRes, settingsRes] = await Promise.all([
@@ -160,6 +258,10 @@ export function useFirebaseCatalog() {
                 const retryCt = (retryRes.headers.get('content-type') || '').toLowerCase();
                 if (retryRes.ok && retryCt.includes('application/json')) {
                   const retryCfg = (await retryRes.json()) as PublicRuntimeConfig;
+                  if (retryCfg.dbMode === 'mongodb') {
+                    void loadInitialData();
+                    return;
+                  }
                   const finalCfg = mergeConfigFromSettings(
                     { ...mergedFromRtdb, ...retryCfg },
                     settingsData,
@@ -181,7 +283,7 @@ export function useFirebaseCatalog() {
       if (!firstMoviesRes.ok) {
         const status = firstMoviesRes.status;
         if (status === 402) {
-          setError('Firebase Realtime Database free download limit (10 GB/month) reached (HTTP 402). Check Firebase Console -> Usage.');
+          setError('Firebase Realtime Database free download limit (10 GB/month) reached (HTTP 402). Check Firebase Console -> Usage or switch to MongoDB.');
         } else if (status === 401 || status === 403) {
           setError(`Firebase Realtime Database permission denied (HTTP ${status}). Check your Database Rules.`);
         } else if (status === 429 || status === 503) {
@@ -229,7 +331,12 @@ export function useFirebaseCatalog() {
           try {
             const pageUrl = `${dbUrl}/movies.json?orderBy=%22%24key%22&endAt=${encodeURIComponent(`"${oldestKey}"`)}&limitToLast=${pageSize + 1}`;
             const pageRes = await fetch(pageUrl);
-            if (!pageRes.ok) break;
+            if (!pageRes.ok) {
+              if (pageRes.status === 402) {
+                setError('Firebase Realtime Database free download limit (10 GB/month) reached (HTTP 402). Check Firebase Console -> Usage or switch to MongoDB.');
+              }
+              break;
+            }
             const pageData = await pageRes.json();
             if (!pageData || typeof pageData !== 'object' || Array.isArray(pageData)) break;
             const keys = Object.keys(pageData as Record<string, unknown>).sort();
@@ -246,6 +353,7 @@ export function useFirebaseCatalog() {
             const updatedMovies = normalizeAndMergeMovies(accumulated);
             setMovies(updatedMovies);
             setCategories(normalizeCategories(rawCats, updatedMovies));
+            if (newKeys[0] === oldestKey) break;
             oldestKey = newKeys[0];
             if (keys.length < pageSize) break;
           } catch {
@@ -255,7 +363,7 @@ export function useFirebaseCatalog() {
       }
     } catch {
       if (gen === loadGenRef.current) {
-        setError('Unable to reach the live Firebase catalog right now. Please check your connection and tap Retry Sync.');
+        setError('Unable to reach the live database catalog right now. Please check your connection and tap Retry Sync.');
         setLoading(false);
       }
     }
@@ -268,13 +376,19 @@ export function useFirebaseCatalog() {
     };
   }, [loadInitialData]);
 
-  // Lightweight incremental check for newest 25 movies (avoids re-downloading 30MB+ /movies.json on every add)
+  // Lightweight incremental check for newest 25 movies
   useEffect(() => {
     const dbUrl = (config.firebaseDbUrl || DEFAULT_FIREBASE_DB_URL).replace(/\/+$/, '');
+    const isMongo = config.dbMode === 'mongodb';
+    const intervalMs = isMongo ? 45000 : 90000;
+
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      fetch(`${dbUrl}/movies.json?orderBy=%22%24key%22&limitToLast=25`)
-        .then((r) => (r.ok ? r.json() : null))
+      const tailPromise = isMongo
+        ? apiFetch('/api/catalog?tail=25').then((r) => (r.ok ? r.json() : null)).then((j) => j?.movies || null)
+        : fetch(`${dbUrl}/movies.json?orderBy=%22%24key%22&limitToLast=25`).then((r) => (r.ok ? r.json() : null));
+
+      tailPromise
         .then((tailData: Record<string, Record<string, unknown>> | null) => {
           if (!tailData || typeof tailData !== 'object') return;
           let changed = false;
@@ -293,12 +407,28 @@ export function useFirebaseCatalog() {
           }
         })
         .catch(() => {});
-    }, 90000);
-    return () => window.clearInterval(timer);
-  }, [config.firebaseDbUrl]);
 
-  // Real-time Firebase RTDB EventSource listener for /settings (~2KB)
+      if (isMongo) {
+        apiFetch('/api/config')
+          .then(async (r) => {
+            const ct = (r.headers.get('content-type') || '').toLowerCase();
+            return r.ok && ct.includes('application/json') ? r.json() : null;
+          })
+          .then((cfg: PublicRuntimeConfig | null) => {
+            if (cfg) {
+              setConfig((prev) => ({ ...prev, ...cfg }));
+            }
+          })
+          .catch(() => {});
+      }
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [config.firebaseDbUrl, config.dbMode]);
+
+  // Real-time Firebase RTDB EventSource listener for /settings (only in Firebase mode)
   useEffect(() => {
+    if (config.dbMode === 'mongodb') return;
     const dbUrl = (config.firebaseDbUrl || DEFAULT_FIREBASE_DB_URL).replace(/\/+$/, '');
     if (typeof EventSource === 'undefined') return;
 
@@ -342,7 +472,7 @@ export function useFirebaseCatalog() {
     return () => {
       settingsSource?.close();
     };
-  }, [config.firebaseDbUrl]);
+  }, [config.firebaseDbUrl, config.dbMode]);
 
   return {
     config,

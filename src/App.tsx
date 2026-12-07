@@ -1,5 +1,5 @@
 /**
- * Main HOT IN HOT VIDEO application shell.
+ * Main HOT IN HOT application shell.
  * Enforces password lock (/settings/userPassword),
  * live Premium expiry (premiumExpiresAt > Date.now()) and 12-hour shortlink verification,
  * plus quality-specific Watch, Direct Download, and Telegram Bot Deep-Link Downloads.
@@ -546,7 +546,7 @@ export default function App() {
       ? `${shareOrigin}/watch/${encodeURIComponent(String(variant.messageId))}`
       : `${shareOrigin}/?movie=${encodeURIComponent(movie.id)}`;
     const shareTitle = `${movie.title} (${movie.year})`;
-    const shareText = `${shareTitle} [${movie.language}] ${quality} — Watch & Download on HOT IN HOT VIDEO`;
+    const shareText = `${shareTitle} [${movie.language}] ${quality} — Watch & Download on HOT IN HOT`;
 
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
@@ -842,6 +842,7 @@ export default function App() {
         telegramChannelUrl={config.telegramChannelUrl}
         feedbackChannelUrl={config.feedbackChannelUrl}
         premiumEnabled={premiumEnabled}
+        commentNotice={config.commentNotice}
         onOpenPremium={() => setAccessGate({ open: true, view: 'premium' })}
       />
 

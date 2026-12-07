@@ -86,7 +86,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               }}
               className="font-display text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
             >
-              HOT IN HOT VIDEO
+              HOT IN HOT
             </a>
           </div>
 
@@ -201,7 +201,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
               <div className="flex items-center gap-2">
                 <Film className="h-5 w-5 text-rose-500" />
-                <span className="font-display text-base font-bold text-white">HOT IN HOT VIDEO</span>
+                <span className="font-display text-base font-bold text-white">HOT IN HOT</span>
               </div>
               <button
                 type="button"

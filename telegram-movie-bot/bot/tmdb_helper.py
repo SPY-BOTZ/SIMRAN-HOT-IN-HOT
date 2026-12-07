@@ -291,7 +291,7 @@ async def fetch_tmdb_details(
         "imdbId": "",
         "poster": "",
         "backdrop": "",
-        "overview": f"Watch and download {cleaned_title} in HD quality on HOT IN HOT VIDEO.",
+        "overview": f"Watch and download {cleaned_title} in HD quality on HOT IN HOT.",
         "category": inferred_cat,
         "genres": inferred_cat,
         "country": "India" if any(k in language for k in ("Hindi", "Tamil", "Telugu", "Bangla", "Malayalam", "Kannada")) else "International",

@@ -1,5 +1,5 @@
 /**
- * Core domain types for HOT IN HOT VIDEO web streaming & download platform.
+ * Core domain types for HOT IN HOT web streaming & download platform.
  * Designed for 100% compatibility with Firebase Realtime Database (/movies, /categories, /settings, /premium_users).
  */
 
@@ -71,6 +71,8 @@ export interface PublicRuntimeConfig {
   botUsername: string;
   baseUrl?: string;
   firebaseDbUrl: string;
+  dbMode?: 'mongodb' | 'firebase';
+  commentNotice?: string;
 }
 
 export interface WatchHistoryEntry {

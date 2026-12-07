@@ -241,7 +241,7 @@ export function normalizeAndMergeMovies(rawMovies: unknown): MovieItem[] {
         tmdbId,
         poster: poster || pickFallbackPoster(cleanTitle),
         backdrop: backdrop || poster || FALLBACK_HERO_BACKDROP,
-        overview: overview || `Stream or download ${cleanTitle} (${year}) in multiple HD qualities directly via HOT IN HOT VIDEO.`,
+        overview: overview || `Stream or download ${cleanTitle} (${year}) in multiple HD qualities directly via HOT IN HOT.`,
         caption: caption || undefined,
         createdAt,
         variants: {},
@@ -420,7 +420,7 @@ export function normalizeSongs(rawSongs: unknown): SongTrack[] {
     tracks.push({
       id,
       title,
-      artist: String(rec.artist || 'HOT IN HOT VIDEO').trim(),
+      artist: String(rec.artist || 'HOT IN HOT').trim(),
       url,
     });
   }

@@ -1,5 +1,5 @@
 """
-Entrypoint for HOT IN HOT VIDEO Koyeb deployment.
+Entrypoint for HOT IN HOT Koyeb deployment.
 - Installs uvloop on Linux for maximum streaming & network throughput.
 - Starts aiohttp web server FIRST so Koyeb /health checks pass immediately.
 - Configures Pyrogram with high-concurrency workers, FloodWait auto-sleep, and
@@ -41,7 +41,7 @@ from bot.web_server import create_web_app
 
 def _build_pyrogram_client() -> Client:
     kwargs = {
-        "name": "spy_movie_botz",
+        "name": "hot_in_hot_bot",
         "api_id": Config.API_ID,
         "api_hash": Config.API_HASH,
         "bot_token": Config.BOT_TOKEN,
@@ -122,6 +122,10 @@ async def _start_bot_with_retry(bot: Client, fb: FirebaseClient, stop_event: asy
                     ]
                     admin_cmds = [
                         BotCommand("start", "Show all admin commands"),
+                        BotCommand("dbstatus", "Check MongoDB / Firebase status"),
+                        BotCommand("comments", "View website comments & requests"),
+                        BotCommand("setcomment", "Set website comment box notice"),
+                        BotCommand("delcomment", "Delete website comment(s)"),
                         BotCommand("stats", "View member & login statistics"),
                         BotCommand("broadcast", "Broadcast to bot users (Pin Yes/No)"),
                         BotCommand("autoadd", "Bulk index channel files"),
@@ -199,6 +203,7 @@ async def _bot_watchdog(bot: Client, fb: FirebaseClient, stop_event: asyncio.Eve
 
 async def main() -> None:
     fb = FirebaseClient()
+    await fb.init_db()
     bot = _build_pyrogram_client()
     register_handlers(bot, fb)
 
@@ -208,7 +213,7 @@ async def main() -> None:
     await runner.setup()
     site = web.TCPSite(runner, host="0.0.0.0", port=Config.PORT, backlog=256)
     await site.start()
-    print(f"HOT IN HOT VIDEO web server listening on 0.0.0.0:{Config.PORT}")
+    print(f"HOT IN HOT web server listening on 0.0.0.0:{Config.PORT}")
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -235,7 +240,7 @@ async def main() -> None:
 
     sync_task: asyncio.Task | None = None
     if Config.TMDB_API_KEY:
-        sync_task = asyncio.create_task(catalog_sync_loop(fb, stop_event, interval_sec=300))
+        sync_task = asyncio.create_task(catalog_sync_loop(fb, stop_event, interval_sec=600))
 
     await stop_event.wait()
 

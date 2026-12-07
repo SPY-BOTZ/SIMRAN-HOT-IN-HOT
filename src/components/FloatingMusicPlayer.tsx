@@ -136,7 +136,7 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({ songs 
           {currentTrack ? (
             <div className="mt-3 space-y-3">
               <p className="text-xs text-zinc-400 truncate">
-                {currentTrack.artist || 'HOT IN HOT VIDEO'} · Track {trackIndex + 1}/{songs.length}
+                {currentTrack.artist || 'HOT IN HOT'} · Track {trackIndex + 1}/{songs.length}
               </p>
 
               <div className="flex items-center justify-center gap-3">

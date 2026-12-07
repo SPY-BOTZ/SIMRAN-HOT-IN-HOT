@@ -116,7 +116,7 @@ export const PasswordLockModal: React.FC<PasswordLockModalProps> = ({
             Site Access Protected
           </h1>
           <p className="mt-2 text-sm text-zinc-400 leading-relaxed">
-            Enter the active access password to browse and stream from HOT IN HOT VIDEO.
+            Enter the active access password to browse and stream from HOT IN HOT.
           </p>
         </div>
 

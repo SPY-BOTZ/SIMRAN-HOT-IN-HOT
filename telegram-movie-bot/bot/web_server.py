@@ -179,17 +179,100 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
     last_catalog_sync_ts = 0.0
 
     async def handle_health(_request: web.Request) -> web.Response:
-        return web.json_response({"status": "ok", "service": "spy-movie-botz", "timestamp": int(time.time() * 1000)})
+        return web.json_response(
+            {
+                "status": "ok",
+                "service": "hot-in-hot",
+                "dbMode": fb.db_mode,
+                "timestamp": int(time.time() * 1000),
+            }
+        )
+
+    def _sanitize_public_settings(settings: dict[str, Any]) -> dict[str, Any]:
+        safe_keys = (
+            "baseUrl",
+            "botUsername",
+            "upiId",
+            "paymentQrUrl",
+            "paymentQrImageUrl",
+            "howToVerifyUrl",
+            "howToVerifyVideoUrl",
+            "adminWhatsappNumber",
+            "adminTelegramUsername",
+            "telegramChannelUrl",
+            "instagramUrl",
+            "feedbackChannelUrl",
+            "premiumEnabled",
+            "verificationEnabled",
+            "freeDelayDays",
+            "freeDelayUpdatedAt",
+            "passwordUpdatedAt",
+            "userSongs",
+            "commentNotice",
+        )
+        out = {k: settings[k] for k in safe_keys if k in settings}
+        out["hasPassword"] = bool(str(settings.get("userPassword") or Config.SITE_ACCESS_PASSWORD or "").strip())
+        return out
+
+    async def handle_catalog(request: web.Request) -> web.Response:
+        try:
+            tail = int(request.query.get("tail") or 0)
+        except ValueError:
+            tail = 0
+        try:
+            limit = int(request.query.get("limit") or 0)
+        except ValueError:
+            limit = 0
+        try:
+            before = int(request.query.get("before") or 0)
+        except ValueError:
+            before = 0
+
+        if tail > 0:
+            tail = max(1, min(100, tail))
+            movies = await fb.get_catalog_page(tail=tail)
+            return web.json_response({"ok": True, "dbMode": fb.db_mode, "movies": movies})
+
+        limit = max(0, min(1000, limit)) if limit > 0 else 0
+        movies = await fb.get_catalog_page(limit=limit, before_created_at=before)
+        next_before = 0
+        if movies and limit > 0 and len(movies) >= limit:
+            created_vals = [int(v.get("createdAt") or 0) for v in movies.values() if isinstance(v, dict)]
+            positive_vals = [c for c in created_vals if c > 0]
+            if positive_vals:
+                next_before = min(positive_vals)
+
+        if before > 0:
+            return web.json_response(
+                {
+                    "ok": True,
+                    "dbMode": fb.db_mode,
+                    "movies": movies,
+                    "nextBefore": next_before,
+                }
+            )
+
+        cats, raw_settings = await asyncio.gather(fb.get("categories"), fb.get_settings())
+        return web.json_response(
+            {
+                "ok": True,
+                "dbMode": fb.db_mode,
+                "movies": movies,
+                "categories": cats if isinstance(cats, dict) else {},
+                "settings": _sanitize_public_settings(raw_settings if isinstance(raw_settings, dict) else {}),
+                "nextBefore": next_before,
+            }
+        )
 
     async def handle_catalog_sync(_request: web.Request) -> web.Response:
         nonlocal last_catalog_sync_ts
         if not Config.TMDB_API_KEY:
             return web.json_response({"ok": False, "enriched": 0, "message": "TMDB_API_KEY not configured."})
         now_ts = time.monotonic()
-        if (now_ts - last_catalog_sync_ts) < 15.0:
+        if (now_ts - last_catalog_sync_ts) < 120.0:
             return web.json_response({"ok": True, "enriched": 0, "throttled": True})
         last_catalog_sync_ts = now_ts
-        stats = await sync_firebase_catalog(fb, force=False, max_items=30)
+        stats = await sync_firebase_catalog(fb, force=False, max_items=25, tail_only=True)
         return web.json_response({"ok": True, **stats})
 
     def _parse_public_tme_channel(raw_url: str) -> str:
@@ -323,6 +406,8 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
                 "botUsername": str(settings.get("botUsername") or Config.BOT_USERNAME or "").lstrip("@"),
                 "baseUrl": str(settings.get("baseUrl") or Config.BASE_URL or "").rstrip("/"),
                 "firebaseDbUrl": Config.FIREBASE_DB_URL,
+                "dbMode": fb.db_mode,
+                "commentNotice": str(settings.get("commentNotice") or ""),
             }
         )
 
@@ -532,7 +617,7 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
             short_url = ""
             last_err = ""
             headers = {
-                "User-Agent": "Mozilla/5.0 (compatible; HotInHotVideo/1.0)",
+                "User-Agent": "Mozilla/5.0 (compatible; HotInHot/1.0)",
                 "Accept": "application/json, text/plain, */*",
             }
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
@@ -1275,6 +1360,7 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
     # Register API and Streaming routes
     app.router.add_get("/health", handle_health)
     app.router.add_get("/api/config", handle_config)
+    app.router.add_get("/api/catalog", handle_catalog)
     app.router.add_post("/api/catalog/sync", handle_catalog_sync)
     app.router.add_post("/api/password/verify", handle_password_verify)
     app.router.add_get("/api/password/status", handle_password_status)

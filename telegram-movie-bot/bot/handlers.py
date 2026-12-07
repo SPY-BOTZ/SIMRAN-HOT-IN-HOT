@@ -1,5 +1,5 @@
 """
-Pyrogram Telegram Bot handlers for HOT IN HOT VIDEO.
+Pyrogram Telegram Bot handlers for HOT IN HOT.
 Includes:
 - Quality-specific deep link delivery: /start dl_{firebase_movie_key}_{quality}
 - Admin Premium controls: /giveprem, /revokeprem, /checkprem (+ inline callbacks)
@@ -351,7 +351,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         base = Config.BASE_URL or "your Koyeb Web URL"
         if is_admin(uid):
             lines = [
-                "<b>HOT IN HOT VIDEO</b> — Online &amp; Synced",
+                "<b>HOT IN HOT</b> — Online &amp; Synced",
                 f"Web Portal: {html.escape(base)}",
                 "",
                 "<b>Admin Commands:</b>",
@@ -369,9 +369,14 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
                 "• <code>/fixall18</code> — Move ALL existing videos into <b>18+</b> &amp; turn ON 18+ mode",
                 "• <code>/setallcat &lt;category&gt;</code> — Move ALL existing videos into one category",
                 "• <code>/setcat &lt;firebase_movie_key&gt; &lt;category&gt;</code> — Set single movie category",
-                "• <code>/setupi &lt;upi_id&gt;</code> — Set Premium payment UPI ID on website",
-                "• <code>/setqr &lt;qr_url&gt;</code> — Set custom QR image URL (or <code>clear</code>)",
-                "• <code>/setinsta &lt;instagram_url&gt;</code> — Set Instagram link under Telegram on wrong-password screen",
+                "• <code>/dbstatus</code> / <code>/setmongo &lt;uri&gt;</code> — Check or switch database to MongoDB",
+                "• <code>/migratefirebase [fb_url]</code> — Copy all Firebase data &amp; movies into MongoDB",
+                "• <code>/comments</code> / <code>/delcomment &lt;id|all&gt;</code> — View or delete website comments",
+                "• <code>/setcomment &lt;text&gt;</code> / <code>/clearcomment</code> — Set website comment box notice text",
+                "• <code>/setupi &lt;upi_id&gt;</code> / <code>/setqr &lt;url&gt;</code> — Set Premium UPI ID &amp; QR image",
+                "• <code>/setinsta &lt;url&gt;</code> / <code>/setwhatsapp &lt;num&gt;</code> — Set Instagram &amp; WhatsApp links",
+                "• <code>/settgchannel &lt;url&gt;</code> / <code>/settgadmin &lt;@user&gt;</code> — Set main Telegram channel &amp; support handle",
+                "• <code>/setshortlink &lt;api_url&gt; | &lt;key&gt;</code> / <code>/sethowto &lt;url&gt;</code> — Set shortlink &amp; tutorial video",
                 "• <code>/delete &lt;key_or_name_or_msgid&gt;</code> — Delete a specific file (DB or DB + Channel)",
                 "• <code>/deleteall</code> — Delete ALL indexed files (with confirmation)",
                 "• <code>/giveprem &lt;user_id_or_key&gt; &lt;days&gt;</code> — Grant Premium &amp; notify user",
@@ -389,13 +394,13 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
                 "• <code>/setnotify &lt;channel_id&gt;</code> — Set dedicated channel for Premium Approve &amp; Member Requests (or post <code>/setnotify</code> inside channel)",
                 "• <code>/notifystatus</code> — Check active 2nd channel IDs for notifications &amp; feedback",
                 "• <code>/refreshposters</code> (or <code>/syncmetadata</code>) — Sync TMDB IMDb ratings, cast, runtime &amp; posters",
-                "• <code>/addsong &lt;title&gt; | &lt;mp3_url&gt;</code> — Add soundtrack to mini player",
+                "• <code>/addsong &lt;title&gt; | &lt;mp3_url&gt;</code> / <code>/delsong &lt;id|all&gt;</code> — Manage music player tracks",
                 "• <code>/myprem</code> — Check your own Premium status",
                 "• <code>/admins</code> — List configured admin IDs",
             ]
         else:
             lines = [
-                "<b>HOT IN HOT VIDEO</b>",
+                "<b>HOT IN HOT</b>",
                 f"Web Portal: {html.escape(base)}",
                 "",
                 "Tap any movie's <b>Telegram Download</b> button on the website to receive your file here.",
@@ -862,7 +867,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         await _notify_user_dm(
             client,
             user_key,
-            f"<b>HOT IN HOT VIDEO Premium Activated!</b>\n"
+            f"<b>HOT IN HOT Premium Activated!</b>\n"
             f"Duration: <b>{days} Days</b>\n"
             f"Expires: <code>{exp_str}</code>\n\n"
             f"Enjoy direct ad-free Watch &amp; Download on our website!",
@@ -953,7 +958,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         title_part, url_part = [p.strip() for p in raw[1].split("|", 1)]
         if not title_part or not url_part.startswith(("http://", "https://")):
             return await message.reply_text("Please provide a valid track title and http/https MP3 URL.")
-        await fb.post("settings/userSongs", {"title": title_part, "url": url_part, "artist": "HOT IN HOT VIDEO"})
+        await fb.post("settings/userSongs", {"title": title_part, "url": url_part, "artist": "HOT IN HOT"})
         await message.reply_text(f"Added soundtrack: <b>{html.escape(title_part)}</b>")
 
     @app.on_message(filters.command(["setupi", "upi"]))
@@ -974,7 +979,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             ok = await fb.patch("settings", {"upiId": "", "upiManual": True})
             return await message.reply_text("UPI ID cleared." if ok else "Failed to update Firebase.")
         if "@" not in val or len(val) < 5:
-            return await message.reply_text("Invalid UPI ID format. Example: <code>/setupi spymovie@ybl</code>")
+            return await message.reply_text("Invalid UPI ID format. Example: <code>/setupi hotinhot@ybl</code>")
         ok = await fb.patch("settings", {"upiId": val, "upiManual": True})
         if ok:
             await message.reply_text(
@@ -1041,7 +1046,281 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
                 disable_web_page_preview=True,
             )
         else:
-            await message.reply_text("Failed to save /settings/instagramUrl in Firebase.")
+            await message.reply_text("Failed to save instagramUrl in database.")
+
+    # --- MongoDB, Comment Management & Full Website Settings via Bot ---
+    @app.on_message(filters.command(["dbstatus", "db", "mongodb"]))
+    async def cmd_dbstatus(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        stats = await fb.get_db_stats()
+        if stats.get("mode") == "mongodb":
+            counts = stats.get("counts") or {}
+            env_permanent = "✅ Permanent (MONGODB_URI Env Var set)" if Config.MONGODB_URI else "⚠️ Runtime only (Restart ke baad reset hoga — Koyeb Env Var mein MONGODB_URI add karein)"
+            await message.reply_text(
+                f"🟢 <b>Database Status: MongoDB Active</b>\n"
+                f"• <b>Database Name:</b> <code>{html.escape(str(stats.get('dbName', 'hotinhot')))}</code>\n"
+                f"• <b>URI:</b> <code>{html.escape(str(stats.get('uriMasked', '')))}</code>\n"
+                f"• <b>Persistence:</b> {env_permanent}\n\n"
+                f"<b>Stored Records:</b>\n"
+                f"• Movies: <b>{counts.get('movies', 0)}</b>\n"
+                f"• Categories: <b>{counts.get('categories', 0)}</b>\n"
+                f"• Website Users: <b>{counts.get('users', 0)}</b>\n"
+                f"• Premium Users: <b>{counts.get('premium_users', 0)}</b>\n"
+                f"• Bot Subscribers: <b>{counts.get('bot_users', 0)}</b>\n"
+                f"• Comments: <b>{counts.get('comments', 0)}</b>"
+            )
+        else:
+            await message.reply_text(
+                f"🟡 <b>Database Status: Firebase RTDB</b>\n"
+                f"• <b>URL:</b> <code>{html.escape(str(stats.get('firebaseUrl', '')))}</code>\n\n"
+                "MongoDB switch karne ke liye:\n"
+                "1️⃣ Koyeb Environment Variables mein <code>MONGODB_URI</code> add karein (permanent)\n"
+                "2️⃣ Ya abhi test/connect karne ke liye DM mein bhejein: <code>/setmongo mongodb+srv://...</code>"
+            )
+
+    @app.on_message(filters.command(["setmongo", "setmongodb"]))
+    async def cmd_setmongo(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        if message.chat and message.chat.type.name != "PRIVATE":
+            return await message.reply_text("Security: Please run <code>/setmongo</code> only in Bot Private DM.")
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            return await message.reply_text(
+                "Usage: <code>/setmongo mongodb+srv://user:pass@cluster.mongodb.net/?retryWrites=true&amp;w=majority</code>\n\n"
+                "Optional DB name: <code>/setmongo mongodb+srv://... | hotinhot</code>"
+            )
+        raw = parts[1].strip()
+        if "|" in raw:
+            uri_part, db_name_part = [p.strip() for p in raw.split("|", 1)]
+        else:
+            uri_part, db_name_part = raw, Config.MONGODB_DB_NAME
+        if not uri_part.startswith(("mongodb://", "mongodb+srv://")):
+            return await message.reply_text("Invalid URL. MongoDB URL must start with <code>mongodb://</code> or <code>mongodb+srv://</code>.")
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        wait_msg = await message.reply_text("🔄 Connecting &amp; testing MongoDB...")
+        ok, info = await fb.switch_to_mongo(uri_part, db_name_part)
+        if ok:
+            await wait_msg.edit_text(
+                f"✅ <b>MongoDB Connected Live!</b>\n"
+                f"• <b>Cluster:</b> <code>{html.escape(info)}</code>\n"
+                f"• <b>Database:</b> <code>{html.escape(db_name_part or Config.MONGODB_DB_NAME)}</code>\n\n"
+                "📌 <b>Important:</b> Koyeb restart hone par yeh connection bana rahe, iske liye Koyeb Environment Variables mein <code>MONGODB_URI</code> jarur save karein.\n"
+                "📦 Purane Firebase data ko MongoDB mein copy karne ke liye chalayein: <code>/migratefirebase</code>"
+            )
+        else:
+            await wait_msg.edit_text(f"❌ MongoDB connection failed:\n<code>{html.escape(info[:300])}</code>")
+
+    @app.on_message(filters.command(["migratefirebase", "importfirebase"]))
+    async def cmd_migratefirebase(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        if fb.db_mode != "mongodb":
+            return await message.reply_text(
+                "Pehle MongoDB connect karein (Koyeb mein <code>MONGODB_URI</code> set karein ya DM mein <code>/setmongo ...</code> bhejein), phir <code>/migratefirebase</code> chalayein."
+            )
+        parts = (message.text or "").split(maxsplit=1)
+        src_url = parts[1].strip() if len(parts) > 1 and parts[1].strip() else Config.FIREBASE_DB_URL
+        status_msg = await message.reply_text(
+            f"📦 Migrating all Firebase data from <code>{html.escape(src_url)}</code> to MongoDB... Please wait."
+        )
+        try:
+            stats = await fb.migrate_from_firebase(src_url, Config.FIREBASE_DATABASE_SECRET)
+            summary = "\n".join(f"• <b>{k}:</b> {v}" for k, v in stats.items())
+            await status_msg.edit_text(f"✅ <b>Firebase -> MongoDB Migration Complete!</b>\n\n{summary}")
+        except Exception as exc:
+            await status_msg.edit_text(f"❌ Migration failed:\n<code>{html.escape(str(exc)[:300])}</code>")
+
+    @app.on_message(filters.command(["comments", "listcomments", "viewcomments"]))
+    async def cmd_comments(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        entries = await fb.get_recent_comments(limit=12)
+        if not entries:
+            return await message.reply_text("Abhi koi website comments ya movie requests saved nahi hain.")
+        lines = ["💬 <b>Recent Website Comments &amp; Movie Requests:</b>", ""]
+        for idx, (cid, c) in enumerate(entries, start=1):
+            cname = str(c.get("name") or "Guest")
+            ctext = str(c.get("comment") or "")[:160]
+            ts = int(c.get("createdAt") or 0)
+            ts_str = time.strftime("%d %b %H:%M", time.gmtime(ts / 1000)) if ts else "-"
+            lines.append(
+                f"{idx}. <b>{html.escape(cname)}</b> ({ts_str} UTC)\n"
+                f"   ID: <code>{html.escape(cid)}</code>\n"
+                f"   {html.escape(ctext)}"
+            )
+        lines.append("")
+        lines.append("Delete karne ke liye: <code>/delcomment &lt;id&gt;</code> ya <code>/delcomment all</code>")
+        await message.reply_text("\n".join(lines)[:4050], disable_web_page_preview=True)
+
+    @app.on_message(filters.command(["delcomment", "deletecomment", "clearcomments"]))
+    async def cmd_delcomment(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        cmd_word = (message.text or "").split()[0].lstrip("/").lower()
+        parts = (message.text or "").split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ("all" if cmd_word == "clearcomments" else "")
+        if not arg:
+            return await message.reply_text("Usage: <code>/delcomment &lt;comment_id&gt;</code> ya <code>/delcomment all</code>")
+        if arg.lower() == "all":
+            ok = await fb.clear_comments()
+            return await message.reply_text("🗑️ All comments cleared." if ok else "Failed to clear comments.")
+        ok = await fb.delete_comment(arg)
+        await message.reply_text(
+            f"🗑️ Deleted comment <code>{html.escape(arg)}</code>." if ok else f"Comment ID <code>{html.escape(arg)}</code> not found."
+        )
+
+    @app.on_message(filters.command(["setcomment", "setcommentnotice", "clearcomment"]))
+    async def cmd_setcomment(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        cmd_word = (message.text or "").split()[0].lstrip("/").lower()
+        parts = (message.text or "").split(maxsplit=1)
+        if cmd_word == "clearcomment" or (len(parts) > 1 and parts[1].strip().lower() in ("clear", "off", "reset")):
+            ok = await fb.patch("settings", {"commentNotice": ""})
+            return await message.reply_text(
+                "✅ Website comment box notice reset to default." if ok else "Failed to update database."
+            )
+        if len(parts) < 2 or not parts[1].strip():
+            settings = await fb.get_settings()
+            curr = str(settings.get("commentNotice") or "Default notice")
+            return await message.reply_text(
+                f"<b>Current Website Comment Box Notice:</b>\n{html.escape(curr)}\n\n"
+                "Update karne ke liye:\n<code>/setcomment Apni pasand ka video request karein...</code>\n"
+                "Reset karne ke liye: <code>/clearcomment</code>"
+            )
+        val = parts[1].strip()[:300]
+        ok = await fb.patch("settings", {"commentNotice": val})
+        await message.reply_text(
+            f"✅ Website comment box notice updated!\n\n<b>New Text:</b> {html.escape(val)}" if ok else "Failed to update settings."
+        )
+
+    @app.on_message(filters.command(["setwhatsapp", "whatsapp"]))
+    async def cmd_setwhatsapp(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            settings = await fb.get_settings()
+            curr = str(settings.get("adminWhatsappNumber") or Config.ADMIN_WHATSAPP_NUMBER or "Not set")
+            return await message.reply_text(
+                f"<b>Current WhatsApp Number:</b> <code>{html.escape(curr)}</code>\n\n"
+                "Set karne ke liye: <code>/setwhatsapp 919876543210</code>\nClear: <code>/setwhatsapp clear</code>"
+            )
+        val = parts[1].strip()
+        if val.lower() in ("clear", "off", "remove"):
+            ok = await fb.patch("settings", {"adminWhatsappNumber": ""})
+            return await message.reply_text("WhatsApp number cleared." if ok else "Failed to update.")
+        digits = "".join(c for c in val if c.isdigit())
+        if len(digits) < 8:
+            return await message.reply_text("Please enter a valid number with country code, e.g. <code>/setwhatsapp 919876543210</code>")
+        ok = await fb.patch("settings", {"adminWhatsappNumber": digits})
+        await message.reply_text(f"✅ WhatsApp support number updated: <code>{digits}</code>" if ok else "Failed to update.")
+
+    @app.on_message(filters.command(["settgchannel", "setchannel", "settgadmin"]))
+    async def cmd_settg(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        cmd_word = (message.text or "").split()[0].lstrip("/").lower()
+        parts = (message.text or "").split(maxsplit=1)
+        if cmd_word == "settgadmin":
+            if len(parts) < 2 or not parts[1].strip():
+                settings = await fb.get_settings()
+                curr = str(settings.get("adminTelegramUsername") or Config.ADMIN_TELEGRAM_USERNAME or "Not set")
+                return await message.reply_text(
+                    f"<b>Current Support Telegram Username:</b> @{html.escape(curr)}\n\n"
+                    "Set karne ke liye: <code>/settgadmin @YourUsername</code>"
+                )
+            uname = parts[1].strip().lstrip("@")
+            ok = await fb.patch("settings", {"adminTelegramUsername": uname})
+            return await message.reply_text(f"✅ Support Telegram updated to @{html.escape(uname)}" if ok else "Failed to update.")
+        if len(parts) < 2 or not parts[1].strip():
+            settings = await fb.get_settings()
+            curr = str(settings.get("telegramChannelUrl") or Config.TELEGRAM_CHANNEL_URL or "Not set")
+            return await message.reply_text(
+                f"<b>Current Telegram Channel URL:</b> {html.escape(curr)}\n\n"
+                "Set karne ke liye: <code>/settgchannel https://t.me/YourChannel</code>"
+            )
+        url_val = parts[1].strip()
+        if not url_val.startswith(("http://", "https://")):
+            return await message.reply_text("Please provide a valid <code>https://t.me/...</code> link.")
+        ok = await fb.patch("settings", {"telegramChannelUrl": url_val})
+        await message.reply_text(f"✅ Telegram Channel link updated:\n{html.escape(url_val)}" if ok else "Failed to update.")
+
+    @app.on_message(filters.command(["setshortlink", "shortlink"]))
+    async def cmd_setshortlink(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            settings = await fb.get_settings()
+            curr_url = str(settings.get("shortlinkApiUrl") or Config.SHORTLINK_API_URL or "Not set")
+            return await message.reply_text(
+                f"<b>Current Shortlink API URL:</b> <code>{html.escape(curr_url)}</code>\n\n"
+                "Set karne ke liye:\n<code>/setshortlink https://gplinks.in/api | YOUR_API_KEY</code>\nClear: <code>/setshortlink clear</code>"
+            )
+        raw = parts[1].strip()
+        if raw.lower() in ("clear", "off", "remove"):
+            ok = await fb.patch("settings", {"shortlinkApiUrl": "", "shortlinkApiKey": ""})
+            return await message.reply_text("Shortlink settings cleared." if ok else "Failed to update.")
+        if "|" not in raw:
+            return await message.reply_text("Usage: <code>/setshortlink https://provider.com/api | YOUR_API_KEY</code>")
+        api_u, api_k = [p.strip() for p in raw.split("|", 1)]
+        if not api_u.startswith(("http://", "https://")) or not api_k:
+            return await message.reply_text("Please provide valid API URL and API Key separated by <code>|</code>.")
+        ok = await fb.patch("settings", {"shortlinkApiUrl": api_u, "shortlinkApiKey": api_k})
+        await message.reply_text(
+            f"✅ Shortlink configured!\n• <b>API URL:</b> <code>{html.escape(api_u)}</code>" if ok else "Failed to save shortlink."
+        )
+
+    @app.on_message(filters.command(["sethowto", "howto"]))
+    async def cmd_sethowto(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            settings = await fb.get_settings()
+            curr = str(settings.get("howToVerifyUrl") or Config.HOW_TO_VERIFY_VIDEO_URL or "Not set")
+            return await message.reply_text(
+                f"<b>Current How-To-Verify Video URL:</b> <code>{html.escape(curr)}</code>\n\n"
+                "Set karne ke liye: <code>/sethowto https://youtu.be/...</code>\nClear: <code>/sethowto clear</code>"
+            )
+        val = parts[1].strip()
+        if val.lower() in ("clear", "off", "remove"):
+            ok = await fb.patch("settings", {"howToVerifyUrl": ""})
+            return await message.reply_text("How-To-Verify video URL cleared." if ok else "Failed to update.")
+        if not val.startswith(("http://", "https://")):
+            return await message.reply_text("Please provide a valid <code>https://...</code> video URL.")
+        ok = await fb.patch("settings", {"howToVerifyUrl": val})
+        await message.reply_text(f"✅ How-To-Verify URL updated:\n{html.escape(val)}" if ok else "Failed to update.")
+
+    @app.on_message(filters.command(["delsong", "clearsongs"]))
+    async def cmd_delsong(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        cmd_word = (message.text or "").split()[0].lstrip("/").lower()
+        parts = (message.text or "").split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ("all" if cmd_word == "clearsongs" else "")
+        if not arg:
+            settings = await fb.get_settings()
+            songs = settings.get("userSongs") or {}
+            if not isinstance(songs, dict) or not songs:
+                return await message.reply_text("No songs added yet.")
+            lines = ["🎵 <b>Saved Music Tracks:</b>"]
+            for sid, sinfo in songs.items():
+                title = sinfo.get("title", "Track") if isinstance(sinfo, dict) else str(sinfo)
+                lines.append(f"• <code>{html.escape(str(sid))}</code> — {html.escape(str(title))}")
+            lines.append("\nDelete: <code>/delsong &lt;id&gt;</code> ya <code>/delsong all</code>")
+            return await message.reply_text("\n".join(lines))
+        if arg.lower() == "all":
+            ok = await fb.delete("settings/userSongs")
+            return await message.reply_text("🗑️ All music tracks removed." if ok else "Failed to remove songs.")
+        ok = await fb.delete(f"settings/userSongs/{arg}")
+        await message.reply_text(f"🗑️ Removed track <code>{html.escape(arg)}</code>." if ok else "Track not found.")
 
     @app.on_message(filters.command(["stats", "memberstats", "users", "logins"]))
     async def cmd_stats(_client: Client, message: Message) -> None:
@@ -1085,7 +1364,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             )
 
             lines = [
-                "📊 <b>HOT IN HOT VIDEO — Member &amp; Platform Stats</b>",
+                "📊 <b>HOT IN HOT — Member &amp; Platform Stats</b>",
                 "",
                 f"🤖 <b>Bot Members:</b> <b>{len(bot_users)}</b> (✅ {active_bot} active · 🚫 {blocked_bot} blocked)",
                 f"🌐 <b>Website Member Profiles:</b> <b>{len(web_users)}</b>",
@@ -1727,7 +2006,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             await _notify_user_dm(
                 client,
                 user_key,
-                f"<b>HOT IN HOT VIDEO Premium Activated!</b>\n"
+                f"<b>HOT IN HOT Premium Activated!</b>\n"
                 f"Duration: <b>{days} Days</b>\n"
                 f"Expires: <code>{exp_str}</code>",
             )
