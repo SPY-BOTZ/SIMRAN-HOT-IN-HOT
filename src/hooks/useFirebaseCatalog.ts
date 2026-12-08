@@ -12,7 +12,7 @@ const DEFAULT_CONFIG: PublicRuntimeConfig = {
   passwordRequired: false,
   passwordUpdatedAt: 0,
   premiumEnabled: true,
-  verificationEnabled: false,
+  verificationEnabled: true,
   freeDelayDays: 2,
   upiId: '',
   paymentQrImageUrl: '',

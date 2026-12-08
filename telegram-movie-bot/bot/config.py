@@ -104,7 +104,7 @@ class Config:
 
     # Monetization, Verification Toggle, Early Access & Support
     PREMIUM_ENABLED: bool = _parse_bool(os.getenv("PREMIUM_ENABLED", "true"), True)
-    VERIFICATION_ENABLED: bool = _parse_bool(os.getenv("VERIFICATION_ENABLED", "false"), False)
+    VERIFICATION_ENABLED: bool = _parse_bool(os.getenv("VERIFICATION_ENABLED", "true"), True)
     FREE_DELAY_DAYS: int = max(0, _parse_int(os.getenv("FREE_DELAY_DAYS", "2"), 2))
     BOT_AUTO_DELETE_MINUTES: int = max(1, _parse_int(os.getenv("BOT_AUTO_DELETE_MINUTES", "20"), 20))
 

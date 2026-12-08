@@ -37,8 +37,8 @@ const MIN_VERIFY_SECONDS = Math.max(5, Number(process.env.MIN_VERIFY_SECONDS) ||
 const PREMIUM_ENABLED = !['0', 'false', 'no', 'off', 'disable', 'disabled'].includes(
   String(process.env.PREMIUM_ENABLED || 'true').trim().toLowerCase()
 );
-const VERIFICATION_ENABLED = ['1', 'true', 'yes', 'on'].includes(
-  String(process.env.VERIFICATION_ENABLED || 'false').trim().toLowerCase()
+const VERIFICATION_ENABLED = !['0', 'false', 'no', 'off', 'disable', 'disabled'].includes(
+  String(process.env.VERIFICATION_ENABLED || 'true').trim().toLowerCase()
 );
 const FREE_DELAY_DAYS =
   process.env.FREE_DELAY_DAYS !== undefined && process.env.FREE_DELAY_DAYS !== ''

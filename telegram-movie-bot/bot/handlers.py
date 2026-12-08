@@ -1221,9 +1221,10 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         ok = await fb.patch("settings", {"adminWhatsappNumber": digits})
         await message.reply_text(f"✅ WhatsApp support number updated: <code>{digits}</code>" if ok else "Failed to update.")
 
-    @app.on_message(filters.command(["settgchannel", "setchannel", "settgadmin"]))
-    async def cmd_settg(_client: Client, message: Message) -> None:
-        if not is_admin(message.from_user.id if message.from_user else None):
+    @app.on_message(filters.command(["settgchannel", "setchannel", "settg", "settelegram", "settgadmin"]))
+    async def cmd_settg(client: Client, message: Message) -> None:
+        is_channel_post = bool(message.chat and message.chat.type.name == "CHANNEL")
+        if not is_channel_post and not is_admin(message.from_user.id if message.from_user else None):
             return await message.reply_text("Unauthorized.")
         cmd_word = (message.text or "").split()[0].lstrip("/").lower()
         parts = (message.text or "").split(maxsplit=1)
@@ -1238,18 +1239,52 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             uname = parts[1].strip().lstrip("@")
             ok = await fb.patch("settings", {"adminTelegramUsername": uname})
             return await message.reply_text(f"✅ Support Telegram updated to @{html.escape(uname)}" if ok else "Failed to update.")
-        if len(parts) < 2 or not parts[1].strip():
+
+        url_val = ""
+        if len(parts) >= 2 and parts[1].strip():
+            raw = parts[1].strip()
+            if raw.startswith(("http://", "https://")):
+                url_val = raw
+            elif raw.startswith("@") or re.match(r"^[A-Za-z0-9_]{4,}$", raw):
+                url_val = f"https://t.me/{raw.lstrip('@')}"
+        elif is_channel_post and getattr(message.chat, "username", None):
+            url_val = f"https://t.me/{message.chat.username}"
+        else:
+            fwd_id = _extract_forward_chat_id(message.reply_to_message)
+            if fwd_id:
+                try:
+                    chat_obj = await client.get_chat(fwd_id)
+                    if getattr(chat_obj, "username", None):
+                        url_val = f"https://t.me/{chat_obj.username}"
+                    else:
+                        invite = await client.export_chat_invite_link(fwd_id)
+                        if invite:
+                            url_val = invite
+                except Exception:
+                    pass
+
+        if not url_val:
             settings = await fb.get_settings()
             curr = str(settings.get("telegramChannelUrl") or Config.TELEGRAM_CHANNEL_URL or "Not set")
             return await message.reply_text(
-                f"<b>Current Telegram Channel URL:</b> {html.escape(curr)}\n\n"
-                "Set karne ke liye: <code>/settgchannel https://t.me/YourChannel</code>"
+                f"<b>Current Join Telegram Channel Link:</b> {html.escape(curr)}\n\n"
+                "Dusra channel set karne ke liye bhejein:\n"
+                "• <code>/settgchannel https://t.me/YourNewChannel</code>\n"
+                "• Ya <code>/settgchannel @YourChannelUsername</code>",
+                disable_web_page_preview=True,
             )
-        url_val = parts[1].strip()
-        if not url_val.startswith(("http://", "https://")):
-            return await message.reply_text("Please provide a valid <code>https://t.me/...</code> link.")
+
         ok = await fb.patch("settings", {"telegramChannelUrl": url_val})
-        await message.reply_text(f"✅ Telegram Channel link updated:\n{html.escape(url_val)}" if ok else "Failed to update.")
+        if ok:
+            confirm = f"✅ <b>Website 'Join Telegram Channel' button updated!</b>\n{html.escape(url_val)}"
+            await message.reply_text(confirm, disable_web_page_preview=True)
+            if is_channel_post and Config.OWNER_ID:
+                try:
+                    await client.send_message(Config.OWNER_ID, confirm, disable_web_page_preview=True)
+                except Exception:
+                    pass
+        else:
+            await message.reply_text("Failed to update.")
 
     @app.on_message(filters.command(["setshortlink", "shortlink"]))
     async def cmd_setshortlink(_client: Client, message: Message) -> None:
