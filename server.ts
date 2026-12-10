@@ -156,7 +156,23 @@ async function getMongoDb(): Promise<Db | null> {
     });
     mongoClientPromise = client
       .connect()
-      .then((connected) => connected.db(MONGODB_DB_NAME))
+      .then(async (connected) => {
+        let targetName = MONGODB_DB_NAME;
+        try {
+          const listRes = await connected.db('admin').admin().listDatabases({ nameOnly: true });
+          const targetLower = targetName.toLowerCase();
+          const matched = (listRes.databases || []).find(
+            (d) => typeof d.name === 'string' && d.name.toLowerCase() === targetLower
+          );
+          if (matched && matched.name !== targetName) {
+            console.log(`[MongoDB] Auto-matched existing database case: '${targetName}' -> '${matched.name}'`);
+            targetName = matched.name;
+          }
+        } catch {
+          // Ignore if listDatabases permission is restricted
+        }
+        return connected.db(targetName);
+      })
       .catch((err) => {
         console.error('[MongoError] Connection failed:', err instanceof Error ? err.message : err);
         mongoClientPromise = null;

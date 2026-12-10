@@ -77,8 +77,46 @@ class MongoStore:
         self.last_error: str = ""
         self._indexes_ensured = False
 
+    async def _resolve_case_matched_db(self) -> None:
+        try:
+            existing = await self.client.list_database_names()
+            target_lower = self.db_name.lower()
+            for name in existing:
+                if name.lower() == target_lower and name != self.db_name:
+                    print(
+                        f"[DB] Auto-matched existing MongoDB database case: '{self.db_name}' -> '{name}'"
+                    )
+                    self.db_name = name
+                    self.db = self.client[name]
+                    break
+        except Exception:
+            pass
+
+    async def _maybe_fix_case_conflict(self, exc: Exception) -> bool:
+        msg = str(exc)
+        if "13297" not in msg and "different case" not in msg.lower():
+            return False
+        m = re.search(r"already have:\s*\[([^\]]+)\]", msg)
+        if m:
+            matched_name = m.group(1).strip()
+            if matched_name and matched_name != self.db_name:
+                print(
+                    f"[DB] Switching MongoDB database case on conflict: '{self.db_name}' -> '{matched_name}'"
+                )
+                self.db_name = matched_name
+                self.db = self.client[matched_name]
+                self._indexes_ensured = False
+                return True
+        prev_name = self.db_name
+        await self._resolve_case_matched_db()
+        if self.db_name != prev_name:
+            self._indexes_ensured = False
+            return True
+        return False
+
     async def ping(self) -> bool:
         await self.client.admin.command("ping")
+        await self._resolve_case_matched_db()
         await self.ensure_indexes()
         return True
 
@@ -93,6 +131,18 @@ class MongoStore:
             await self.db["login_logs"].create_index([("createdAt", -1)])
             self._indexes_ensured = True
         except Exception as exc:
+            if await self._maybe_fix_case_conflict(exc):
+                try:
+                    await self.db["movies"].create_index([("createdAt", -1)])
+                    await self.db["movies"].create_index([("category", 1)])
+                    await self.db["movies"].create_index([("messageId", 1)])
+                    await self.db["comments"].create_index([("createdAt", -1)])
+                    await self.db["login_logs"].create_index([("createdAt", -1)])
+                    self._indexes_ensured = True
+                    return
+                except Exception as retry_exc:
+                    print(f"[MongoIndexWarning] {retry_exc}")
+                    return
             print(f"[MongoIndexWarning] {exc}")
 
     async def close(self) -> None:
@@ -173,7 +223,7 @@ class MongoStore:
             print(f"[MongoError] GET /{path} -> {exc}")
             return None
 
-    async def put(self, path: str, data: Any) -> bool:
+    async def put(self, path: str, data: Any, _retried: bool = False) -> bool:
         parts = self._split_path(path)
         if not parts:
             return False
@@ -223,11 +273,13 @@ class MongoStore:
             )
             return True
         except Exception as exc:
+            if not _retried and await self._maybe_fix_case_conflict(exc):
+                return await self.put(path, data, _retried=True)
             self.last_error = str(exc)
             print(f"[MongoError] PUT /{path} -> {exc}")
             return False
 
-    async def patch(self, path: str, data: dict[str, Any]) -> bool:
+    async def patch(self, path: str, data: dict[str, Any], _retried: bool = False) -> bool:
         parts = self._split_path(path)
         if not parts or not isinstance(data, dict):
             return False
@@ -281,11 +333,13 @@ class MongoStore:
             await self.db[col_name].update_one({"_id": doc_id}, {"$set": set_fields}, upsert=True)
             return True
         except Exception as exc:
+            if not _retried and await self._maybe_fix_case_conflict(exc):
+                return await self.patch(path, data, _retried=True)
             self.last_error = str(exc)
             print(f"[MongoError] PATCH /{path} -> {exc}")
             return False
 
-    async def post(self, path: str, data: Any) -> Optional[str]:
+    async def post(self, path: str, data: Any, _retried: bool = False) -> Optional[str]:
         parts = self._split_path(path)
         if not parts:
             return None
@@ -315,6 +369,8 @@ class MongoStore:
             )
             return new_id
         except Exception as exc:
+            if not _retried and await self._maybe_fix_case_conflict(exc):
+                return await self.post(path, data, _retried=True)
             self.last_error = str(exc)
             print(f"[MongoError] POST /{path} -> {exc}")
             return None
@@ -382,29 +438,34 @@ class MongoStore:
                 counts[name] = 0
         return counts
 
-    async def upsert_collection_dict(self, col_name: str, data: dict[str, Any]) -> int:
-        if col_name == "settings":
-            clean = _sanitize_mongo_payload(data)
-            await self.db["settings"].update_one({"_id": "global"}, {"$set": clean}, upsert=True)
-            return 1
-        if not isinstance(data, dict) or not data:
-            return 0
-        ops = []
-        for doc_id, doc_val in data.items():
-            if isinstance(doc_val, dict):
-                clean_val = _sanitize_mongo_payload(doc_val)
-                ops.append(
-                    UpdateOne(
-                        {"_id": str(doc_id)},
-                        {"$set": clean_val},
-                        upsert=True,
+    async def upsert_collection_dict(self, col_name: str, data: dict[str, Any], _retried: bool = False) -> int:
+        try:
+            if col_name == "settings":
+                clean = _sanitize_mongo_payload(data)
+                await self.db["settings"].update_one({"_id": "global"}, {"$set": clean}, upsert=True)
+                return 1
+            if not isinstance(data, dict) or not data:
+                return 0
+            ops = []
+            for doc_id, doc_val in data.items():
+                if isinstance(doc_val, dict):
+                    clean_val = _sanitize_mongo_payload(doc_val)
+                    ops.append(
+                        UpdateOne(
+                            {"_id": str(doc_id)},
+                            {"$set": clean_val},
+                            upsert=True,
+                        )
                     )
-                )
-        if not ops:
-            return 0
-        written = 0
-        for i in range(0, len(ops), 500):
-            batch = ops[i : i + 500]
-            await self.db[col_name].bulk_write(batch, ordered=False)
-            written += len(batch)
-        return written
+            if not ops:
+                return 0
+            written = 0
+            for i in range(0, len(ops), 500):
+                batch = ops[i : i + 500]
+                await self.db[col_name].bulk_write(batch, ordered=False)
+                written += len(batch)
+            return written
+        except Exception as exc:
+            if not _retried and await self._maybe_fix_case_conflict(exc):
+                return await self.upsert_collection_dict(col_name, data, _retried=True)
+            raise

@@ -2575,7 +2575,8 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
                                     known_unique_ids.add(file_unique_id)
                             else:
                                 failed += 1
-                                last_fb_error = fb.last_error or "Unknown Firebase error"
+                                db_lbl = "MongoDB" if fb.db_mode == "mongodb" else "Firebase"
+                                last_fb_error = fb.last_error or f"Unknown {db_lbl} error"
                                 if any(code in last_fb_error for code in ("HTTP 401", "HTTP 402", "HTTP 403", "Payment Required", "Permission denied")):
                                     fatal_fb_stop = True
                                     break
@@ -2601,14 +2602,15 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
                             except Exception:
                                 pass
 
+            db_lbl = "MongoDB" if fb.db_mode == "mongodb" else "Firebase"
             state_title = (
-                "⚠️ <b>Bulk Auto-Index Stopped (Firebase Error)!</b>"
+                f"⚠️ <b>Bulk Auto-Index Stopped ({db_lbl} Error)!</b>"
                 if fatal_fb_stop
                 else ("🛑 <b>Bulk Auto-Index Stopped!</b>" if stop_flag.is_set() else "✅ <b>Bulk Auto-Index Complete!</b>")
             )
             ch_summary = "\n".join(html.escape(s) for s in scanned_channels) if scanned_channels else "None"
             err_line = (
-                f"\n\n❗ <b>Last Firebase Error:</b> <code>{html.escape(last_fb_error[:200])}</code>"
+                f"\n\n❗ <b>Last {db_lbl} Error:</b> <code>{html.escape(last_fb_error[:200])}</code>"
                 if last_fb_error
                 else ""
             )
@@ -2871,12 +2873,13 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             )
             quality = meta["quality"]
             if not fb_key:
-                err_detail = fb.last_error or "Unknown Firebase RTDB write error"
+                db_lbl = "MongoDB" if fb.db_mode == "mongodb" else "Firebase"
+                err_detail = fb.last_error or f"Unknown {db_lbl} write error"
                 print(
-                    f"[AutoIndexError] Failed to save '{meta['title']}' ({quality}, ch={dest_channel_id}) to Firebase: {err_detail}"
+                    f"[AutoIndexError] Failed to save '{meta['title']}' ({quality}, ch={dest_channel_id}) to {db_lbl}: {err_detail}"
                 )
                 fail_text = (
-                    f"❌ <b>Firebase Save Failed!</b>\n"
+                    f"❌ <b>{db_lbl} Save Failed!</b>\n"
                     f"• <b>Title:</b> {html.escape(str(meta['title']))} ({quality})\n"
                     f"• <b>Reason:</b> <code>{html.escape(err_detail[:220])}</code>"
                 )
