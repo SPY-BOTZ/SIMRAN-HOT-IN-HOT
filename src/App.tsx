@@ -42,8 +42,8 @@ export default function App() {
     open: boolean;
     view: 'gate' | 'premium';
     expiredNotice?: boolean;
-    earlyAccessTitle?: string;
-    earlyAccessRemaining?: string;
+    freeLimitReached?: boolean;
+    limitMessage?: string;
   }>({
     open: false,
     view: 'gate',
@@ -144,10 +144,27 @@ export default function App() {
     validatePasswordSession();
   }, [validatePasswordSession, config.passwordRequired, config.passwordUpdatedAt]);
 
-  // Handle /verify-success?token=... callback on mount
+  // Load saved member profile & re-sync periodically to pick up /giveprem approvals
+  const fetchUserProfile = useCallback(async (userKey: string) => {
+    try {
+      const res = await apiFetch(`/api/user/profile?userKey=${encodeURIComponent(userKey)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.ok && data.profile) {
+          setUser(data.profile);
+          localStorage.setItem(STORAGE_USER_KEY, data.profile.userKey);
+        }
+      }
+    } catch {
+      // Ignore profile fetch error
+    }
+  }, []);
+
+  // Handle /verify-success?token=... and Cashfree return (?cf_order_id=...) on mount
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('token');
+    const cfOrderId = params.get('cf_order_id');
     if (window.location.pathname === '/verify-success' && token) {
       apiFetch(`/api/verify/callback?token=${encodeURIComponent(token)}`)
         .then((r) => r.json())
@@ -171,8 +188,33 @@ export default function App() {
         .finally(() => {
           window.history.replaceState({}, '', '/');
         });
+    } else if (cfOrderId && /^[A-Za-z0-9_-]{6,64}$/.test(cfOrderId)) {
+      apiFetch('/api/cashfree/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId: cfOrderId }),
+      })
+        .then((r) => r.json())
+        .then(async (data) => {
+          if (data.ok) {
+            if (data.userKey) {
+              await fetchUserProfile(String(data.userKey));
+            }
+            setToastBanner(
+              `Cashfree payment verified! ${data.planLabel || 'VIP Premium'} (${config.premiumDailyLimit ?? 50} Files/Day) activate ho gaya hai.`
+            );
+          } else if (data.message) {
+            setToastBanner(data.message);
+          }
+        })
+        .catch(() => {
+          setToastBanner('Unable to verify Cashfree payment right now.');
+        })
+        .finally(() => {
+          window.history.replaceState({}, '', '/');
+        });
     }
-  }, []);
+  }, [config.premiumDailyLimit, fetchUserProfile]);
 
   // Handle direct /watch/:messageId or ?movie=:movieId route once catalog loads
   useEffect(() => {
@@ -265,21 +307,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Load saved member profile & re-sync periodically to pick up /giveprem approvals
-  const fetchUserProfile = useCallback(async (userKey: string) => {
-    try {
-      const res = await apiFetch(`/api/user/profile?userKey=${encodeURIComponent(userKey)}`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.ok && data.profile) {
-          setUser(data.profile);
-          localStorage.setItem(STORAGE_USER_KEY, data.profile.userKey);
-        }
-      }
-    } catch {
-      // Ignore profile fetch error
-    }
-  }, []);
+  // Periodic profile polling moved below useEffect setup
 
   useEffect(() => {
     const savedKey = localStorage.getItem(STORAGE_USER_KEY);
@@ -298,25 +326,8 @@ export default function App() {
     premiumEnabled && user?.premiumExpiresAt && user.premiumExpiresAt <= now
   );
   const isVerifiedActive = Boolean(verification && verification.expiresAt > now);
-  const freeDelayDays = config.freeDelayDays ?? 2;
-  const freeDelayMs = Math.max(0, freeDelayDays) * 86400 * 1000;
-
-  const getEarlyAccessInfo = useCallback(
-    (movie: MovieItem, currentNow: number) => {
-      if (!premiumEnabled) {
-        return { isEarlyAccess: false, remainingLabel: '' };
-      }
-      if (movie.createdAt > 0 && freeDelayMs > 0 && currentNow - movie.createdAt < freeDelayMs) {
-        const remMs = movie.createdAt + freeDelayMs - currentNow;
-        const days = Math.floor(remMs / 86400000);
-        const hours = Math.max(1, Math.ceil((remMs % 86400000) / 3600000));
-        const remainingLabel = days > 0 ? `${days}d ${hours}h` : `${Math.max(1, Math.ceil(remMs / 3600000))}h`;
-        return { isEarlyAccess: true, remainingLabel };
-      }
-      return { isEarlyAccess: false, remainingLabel: '' };
-    },
-    [premiumEnabled, freeDelayMs]
-  );
+  const freeVideoLimit = config.freeVideoLimit ?? 5;
+  const premiumDailyLimit = config.premiumDailyLimit ?? 50;
 
   // Clear expired verification pass from localStorage automatically
   useEffect(() => {
@@ -375,26 +386,88 @@ export default function App() {
     user && user.userKey && user.name.trim() && user.email.trim()
   );
 
+  const verifyQuotaAndRun = useCallback(
+    async (
+      type: 'watch' | 'download' | 'telegram',
+      movie: MovieItem,
+      quality: QualityKey,
+      telegramUrl?: string
+    ) => {
+      if (!user?.userKey) return;
+      try {
+        const res = await apiFetch('/api/quota/consume', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userKey: user.userKey, movieId: movie.id }),
+        });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && ct.includes('application/json')) {
+          const qData = (await res.json()) as {
+            ok?: boolean;
+            allowed?: boolean;
+            reason?: string;
+            message?: string;
+            freeUsed?: number;
+            freeLimit?: number;
+            dailyUsed?: number;
+            dailyLimit?: number;
+          };
+          setUser((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  freeUsed: qData.freeUsed ?? prev.freeUsed,
+                  freeLimit: qData.freeLimit ?? prev.freeLimit,
+                  dailyUsed: qData.dailyUsed ?? prev.dailyUsed,
+                  dailyLimit: qData.dailyLimit ?? prev.dailyLimit,
+                }
+              : prev
+          );
+          if (qData.allowed === false) {
+            if (qData.reason === 'free_limit_reached') {
+              setSelectedMovie(null);
+              setAccessGate({
+                open: true,
+                view: 'premium',
+                expiredNotice: wasPremiumExpired,
+                freeLimitReached: true,
+                limitMessage: qData.message,
+              });
+            } else {
+              setToastBanner(
+                qData.message || `Aaj ki daily limit (${premiumDailyLimit} files/day) poori ho gayi hai.`
+              );
+            }
+            return;
+          }
+        }
+      } catch {
+        // Proceed if quota endpoint is temporarily unreachable
+      }
+      executeMediaAction(type, movie, quality, telegramUrl);
+    },
+    [user?.userKey, wasPremiumExpired, premiumDailyLimit, executeMediaAction]
+  );
+
   // Automatically execute pending action once Member Profile + required access (Premium or Verification) are satisfied
   useEffect(() => {
     if (!pendingAction || !hasMemberProfile) return;
-    const early = getEarlyAccessInfo(pendingAction.movie, now);
     const allowed =
-      isPremiumActive ||
-      (!early.isEarlyAccess && (!config.verificationEnabled || isVerifiedActive));
+      isPremiumActive || !config.verificationEnabled || isVerifiedActive;
     if (allowed) {
       const act = pendingAction;
       setPendingAction(null);
       setAccessGate({ open: false, view: 'gate' });
-      executeMediaAction(act.type, act.movie, act.quality, act.telegramUrl);
+      void verifyQuotaAndRun(act.type, act.movie, act.quality, act.telegramUrl);
     } else if (!showProfile && !accessGate.open) {
-      // User just completed Member Profile; now prompt Premium / 12h verification if needed
+      // User just completed Member Profile; check if free quota already exhausted before verification
+      const usedFree = user?.freeUsed ?? 0;
+      const freeExhausted = premiumEnabled && usedFree >= freeVideoLimit;
       setAccessGate({
         open: true,
-        view: early.isEarlyAccess ? 'premium' : 'gate',
+        view: freeExhausted ? 'premium' : 'gate',
         expiredNotice: wasPremiumExpired || Boolean(verification && verification.expiresAt <= now),
-        earlyAccessTitle: early.isEarlyAccess ? pendingAction.movie.title : undefined,
-        earlyAccessRemaining: early.isEarlyAccess ? early.remainingLabel : undefined,
+        freeLimitReached: freeExhausted,
       });
     }
   }, [
@@ -408,8 +481,10 @@ export default function App() {
     accessGate.open,
     wasPremiumExpired,
     verification,
-    getEarlyAccessInfo,
-    executeMediaAction,
+    premiumEnabled,
+    user?.freeUsed,
+    freeVideoLimit,
+    verifyQuotaAndRun,
   ]);
 
   const handleWatchOrDownload = (
@@ -431,21 +506,21 @@ export default function App() {
       premiumEnabled && user?.isPremium && user.premiumExpiresAt && user.premiumExpiresAt > currentNow
     );
     const activeVerify = Boolean(verification && verification.expiresAt > currentNow);
-    const early = getEarlyAccessInfo(movie, currentNow);
 
     if (activePrem) {
-      executeMediaAction(type, movie, quality, telegramUrl);
+      void verifyQuotaAndRun(type, movie, quality, telegramUrl);
       return;
     }
 
-    if (premiumEnabled && early.isEarlyAccess) {
-      setPendingAction({ type, movie, quality, telegramUrl });
+    // If user already used all 5 free videos (unless re-opening one already counted), open Razorpay Premium upgrade
+    const alreadyCountedFree = Array.isArray(user?.freeVideoIds) && user!.freeVideoIds!.includes(movie.id);
+    if (premiumEnabled && !alreadyCountedFree && (user?.freeUsed ?? 0) >= freeVideoLimit) {
       setAccessGate({
         open: true,
         view: 'premium',
         expiredNotice: wasPremiumExpired,
-        earlyAccessTitle: movie.title,
-        earlyAccessRemaining: early.remainingLabel,
+        freeLimitReached: true,
+        limitMessage: `Aapke ${freeVideoLimit} free videos complete ho gaye hain! Aage videos aur rozana ${premiumDailyLimit} files paane ke liye Premium buy karein.`,
       });
       return;
     }
@@ -460,7 +535,7 @@ export default function App() {
       return;
     }
 
-    executeMediaAction(type, movie, quality, telegramUrl);
+    void verifyQuotaAndRun(type, movie, quality, telegramUrl);
   };
 
   const handleToggleLike = (movieId: string) => {
@@ -735,10 +810,6 @@ export default function App() {
       <main className="flex-1">
         <HeroSpotlight
           movies={movies}
-          isPremium={isPremiumActive}
-          premiumEnabled={premiumEnabled}
-          freeDelayDays={freeDelayDays}
-          nowMs={now}
           onWatch={(movie, q) => handleWatchOrDownload('watch', movie, q)}
           onDownload={(movie, q) => handleWatchOrDownload('download', movie, q)}
           onSelectMovie={(movie) => setSelectedMovie(movie)}
@@ -768,24 +839,13 @@ export default function App() {
               ) : isPremiumActive ? (
                 <span className="inline-flex items-center gap-1.5 font-semibold text-amber-400">
                   <Crown className="h-4 w-4" />
-                  Premium Member · Instant Access to All New Uploads
-                </span>
-              ) : !config.verificationEnabled ? (
-                <span className="text-zinc-400">
-                  {wasPremiumExpired
-                    ? `Premium expired — uploads newer than ${freeDelayDays} days require Premium; older files play free`
-                    : `Free Access on ${freeDelayDays}+ day old files · Upgrade to Premium for all new uploads immediately`}
-                </span>
-              ) : isVerifiedActive ? (
-                <span className="inline-flex items-center gap-1.5 font-semibold text-rose-400">
-                  <Clock className="h-4 w-4" />
-                  12-Hour Free Access Active (New uploads require Premium for {freeDelayDays} days)
+                  Premium Member · {user?.dailyUsed ?? 0}/{user?.dailyLimit ?? premiumDailyLimit} files today
                 </span>
               ) : (
                 <span className="text-zinc-400">
                   {wasPremiumExpired
-                    ? 'Premium expired — verify for 12h free access or renew your plan'
-                    : 'Verify once for 12h free streaming or unlock Premium for instant access'}
+                    ? `Premium expired · Free: ${Math.max(0, (user?.freeLimit ?? freeVideoLimit) - (user?.freeUsed ?? 0))}/${user?.freeLimit ?? freeVideoLimit} videos left · Renew for ${premiumDailyLimit} files/day`
+                    : `${Math.max(0, (user?.freeLimit ?? freeVideoLimit) - (user?.freeUsed ?? 0))}/${user?.freeLimit ?? freeVideoLimit} Free Videos Left · Buy Premium (${config.cashfreeEnabled ? 'Cashfree' : config.razorpayEnabled ? 'Razorpay' : 'Instant UPI'}) for ${premiumDailyLimit} files/day`}
                 </span>
               )}
             </div>
@@ -805,13 +865,13 @@ export default function App() {
                   onClick={() =>
                     setAccessGate({
                       open: true,
-                      view: config.verificationEnabled && !isVerifiedActive ? 'gate' : 'premium',
+                      view: premiumEnabled ? 'premium' : 'gate',
                       expiredNotice: wasPremiumExpired,
                     })
                   }
                   className="rounded-lg bg-rose-600/20 border border-rose-500/30 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-600/30 transition-colors"
                 >
-                  {config.verificationEnabled && !isVerifiedActive ? 'Verify / Unlock' : 'Unlock Premium'}
+                  {premiumEnabled ? 'Buy Premium' : 'Verify Free'}
                 </button>
               )}
             </div>
@@ -826,10 +886,6 @@ export default function App() {
           search={searchQuery}
           loading={loading}
           error={error}
-          isPremium={isPremiumActive}
-          premiumEnabled={premiumEnabled}
-          freeDelayDays={freeDelayDays}
-          nowMs={now}
           onSelectCategory={setSelectedCategory}
           onSearchChange={setSearchQuery}
           onReload={reload}
@@ -850,28 +906,22 @@ export default function App() {
       <FloatingMusicPlayer songs={songs} />
 
       {/* Movie Detail Modal */}
-      {selectedMovie && (() => {
-        const earlyInfo = getEarlyAccessInfo(selectedMovie, now);
-        return (
-          <MovieDetailModal
-            movie={selectedMovie}
-            botUsername={config.botUsername}
-            liked={activeLikes.includes(selectedMovie.id)}
-            isPremium={isPremiumActive}
-            premiumEnabled={premiumEnabled}
-            isEarlyAccess={earlyInfo.isEarlyAccess}
-            freeUnlockLabel={earlyInfo.remainingLabel}
-            freeDelayDays={freeDelayDays}
-            onOpenPremium={() => setAccessGate({ open: true, view: 'premium' })}
-            onToggleLike={handleToggleLike}
-            onShare={handleShareMovie}
-            onWatch={(m, q) => handleWatchOrDownload('watch', m, q)}
-            onDownload={(m, q) => handleWatchOrDownload('download', m, q)}
-            onTelegramDownload={(m, q, url) => handleWatchOrDownload('telegram', m, q, url)}
-            onClose={() => setSelectedMovie(null)}
-          />
-        );
-      })()}
+      {selectedMovie && (
+        <MovieDetailModal
+          movie={selectedMovie}
+          botUsername={config.botUsername}
+          liked={activeLikes.includes(selectedMovie.id)}
+          isPremium={isPremiumActive}
+          premiumEnabled={premiumEnabled}
+          onOpenPremium={() => setAccessGate({ open: true, view: 'premium' })}
+          onToggleLike={handleToggleLike}
+          onShare={handleShareMovie}
+          onWatch={(m, q) => handleWatchOrDownload('watch', m, q)}
+          onDownload={(m, q) => handleWatchOrDownload('download', m, q)}
+          onTelegramDownload={(m, q, url) => handleWatchOrDownload('telegram', m, q, url)}
+          onClose={() => setSelectedMovie(null)}
+        />
+      )}
 
       {/* Verification & Premium Plans Modal */}
       {accessGate.open && (
@@ -880,8 +930,8 @@ export default function App() {
           user={user}
           initialView={accessGate.view}
           expiredNotice={accessGate.expiredNotice}
-          earlyAccessTitle={accessGate.earlyAccessTitle}
-          earlyAccessRemaining={accessGate.earlyAccessRemaining}
+          freeLimitReached={accessGate.freeLimitReached}
+          limitMessage={accessGate.limitMessage}
           onClose={() => {
             setAccessGate({ open: false, view: 'gate' });
             setPendingAction(null);

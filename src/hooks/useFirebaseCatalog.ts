@@ -13,7 +13,13 @@ const DEFAULT_CONFIG: PublicRuntimeConfig = {
   passwordUpdatedAt: 0,
   premiumEnabled: true,
   verificationEnabled: true,
-  freeDelayDays: 2,
+  freeDelayDays: 0,
+  freeVideoLimit: 5,
+  premiumDailyLimit: 50,
+  cashfreeEnabled: false,
+  cashfreeEnv: 'production',
+  razorpayEnabled: false,
+  razorpayKeyId: '',
   upiId: '',
   paymentQrImageUrl: '',
   howToVerifyVideoUrl: '',
@@ -39,12 +45,10 @@ function mergeConfigFromSettings(
   const rtdbBase = str(settingsData.baseUrl).replace(/\/+$/, '');
   const pass = str(settingsData.userPassword);
   const updatedAt = Number(settingsData.passwordUpdatedAt) || 0;
-  const hasExplicitDelayUpdate = Boolean(settingsData.freeDelayUpdatedAt);
-  const rawDelayVal =
-    settingsData.freeDelayDays !== undefined && settingsData.freeDelayDays !== ''
-      ? Math.max(0, Number(settingsData.freeDelayDays) || 0)
-      : base.freeDelayDays;
-  const freeDelay = !hasExplicitDelayUpdate && rawDelayVal === 4 ? 2 : rawDelayVal;
+  const rzpKey = str(settingsData.razorpayKeyId);
+  const cfAppId = str(settingsData.cashfreeAppId);
+  const cfEnvRaw = str(settingsData.cashfreeEnv).toLowerCase();
+  const cfEnv: 'production' | 'sandbox' = cfEnvRaw === 'sandbox' ? 'sandbox' : 'production';
 
   return {
     ...base,
@@ -58,7 +62,19 @@ function mergeConfigFromSettings(
       typeof settingsData.verificationEnabled === 'boolean'
         ? settingsData.verificationEnabled
         : base.verificationEnabled,
-    freeDelayDays: freeDelay,
+    freeDelayDays: 0,
+    freeVideoLimit:
+      settingsData.freeVideoLimit !== undefined && settingsData.freeVideoLimit !== ''
+        ? Math.max(0, Number(settingsData.freeVideoLimit) || 5)
+        : base.freeVideoLimit ?? 5,
+    premiumDailyLimit:
+      settingsData.premiumDailyLimit !== undefined && settingsData.premiumDailyLimit !== ''
+        ? Math.max(1, Number(settingsData.premiumDailyLimit) || 50)
+        : base.premiumDailyLimit ?? 50,
+    cashfreeEnabled: Boolean(cfAppId && base.cashfreeEnabled) || base.cashfreeEnabled,
+    cashfreeEnv: cfAppId ? cfEnv : base.cashfreeEnv,
+    razorpayKeyId: rzpKey || base.razorpayKeyId,
+    razorpayEnabled: Boolean(rzpKey && base.razorpayEnabled) || base.razorpayEnabled,
     upiId: str(settingsData.upiId) || base.upiId,
     paymentQrImageUrl: str(settingsData.paymentQrUrl || settingsData.paymentQrImageUrl) || base.paymentQrImageUrl,
     howToVerifyVideoUrl: str(settingsData.howToVerifyUrl || settingsData.howToVerifyVideoUrl) || base.howToVerifyVideoUrl,

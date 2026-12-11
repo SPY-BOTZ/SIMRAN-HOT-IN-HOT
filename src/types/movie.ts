@@ -60,6 +60,12 @@ export interface PublicRuntimeConfig {
   premiumEnabled: boolean;
   verificationEnabled: boolean;
   freeDelayDays: number;
+  freeVideoLimit?: number;
+  premiumDailyLimit?: number;
+  cashfreeEnabled?: boolean;
+  cashfreeEnv?: 'production' | 'sandbox';
+  razorpayEnabled?: boolean;
+  razorpayKeyId?: string;
   upiId: string;
   paymentQrImageUrl: string;
   howToVerifyVideoUrl: string;
@@ -90,6 +96,13 @@ export interface UserProfile {
   isPremium: boolean;
   premiumPlan?: string;
   premiumExpiresAt?: number;
+  freeUsed?: number;
+  freeLimit?: number;
+  dailyUsed?: number;
+  dailyLimit?: number;
+  freeVideoIds?: string[];
+  dailyVideoIds?: string[];
+  dailyDate?: string;
   likedMovies: string[];
   watchHistory: WatchHistoryEntry[];
 }

@@ -40,10 +40,23 @@ const PREMIUM_ENABLED = !['0', 'false', 'no', 'off', 'disable', 'disabled'].incl
 const VERIFICATION_ENABLED = !['0', 'false', 'no', 'off', 'disable', 'disabled'].includes(
   String(process.env.VERIFICATION_ENABLED || 'true').trim().toLowerCase()
 );
-const FREE_DELAY_DAYS =
-  process.env.FREE_DELAY_DAYS !== undefined && process.env.FREE_DELAY_DAYS !== ''
-    ? Math.max(0, Number(process.env.FREE_DELAY_DAYS) || 0)
-    : 2;
+const FREE_DELAY_DAYS = 0;
+const FREE_VIDEO_LIMIT = Math.max(0, Number(process.env.FREE_VIDEO_LIMIT ?? 5));
+const PREMIUM_DAILY_LIMIT = Math.max(1, Number(process.env.PREMIUM_DAILY_LIMIT ?? 50));
+const CASHFREE_APP_ID = (process.env.CASHFREE_APP_ID || '').trim();
+const CASHFREE_SECRET_KEY = (process.env.CASHFREE_SECRET_KEY || '').trim();
+const CASHFREE_ENV = (process.env.CASHFREE_ENV || '').trim().toLowerCase();
+const RAZORPAY_KEY_ID = (process.env.RAZORPAY_KEY_ID || '').trim();
+const RAZORPAY_KEY_SECRET = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+const RAZORPAY_WEBHOOK_SECRET = (process.env.RAZORPAY_WEBHOOK_SECRET || '').trim();
+
+const SERVER_PREMIUM_PLANS: Record<string, { id: string; label: string; days: number; price: number }> = {
+  '1w': { id: '1w', label: '1 Week Plan', days: 7, price: 20 },
+  '1m': { id: '1m', label: '1 Month Plan', days: 30, price: 50 },
+  '2m': { id: '2m', label: '2 Months Plan', days: 60, price: 90 },
+  '3m': { id: '3m', label: '3 Months Plan', days: 90, price: 150 },
+};
+
 const BASE_URL = (process.env.BASE_URL || process.env.APP_URL || '').replace(/\/+$/, '');
 const STREAM_UPSTREAM_URL = (process.env.STREAM_UPSTREAM_URL || '').replace(/\/+$/, '');
 const TMDB_API_KEY = (process.env.TMDB_API_KEY || '').trim();
@@ -66,6 +79,9 @@ interface LocalUserRecord {
   isPremium: boolean;
   premiumPlan?: string;
   premiumExpiresAt?: number;
+  freeVideoIds?: string[];
+  dailyVideoIds?: string[];
+  dailyDate?: string;
   likedMovies: string[];
   watchHistory: Array<{
     movieId: string;
@@ -76,9 +92,85 @@ interface LocalUserRecord {
   }>;
 }
 
-// In-memory store backing preview sessions alongside Firebase RTDB persistence
+// In-memory store backing preview sessions alongside Firebase RTDB / MongoDB persistence
 const localVerifications = new Map<string, VerificationRecord>();
 const localUsers = new Map<string, LocalUserRecord>();
+const localRazorpayOrders = new Map<string, Record<string, unknown>>();
+const localCashfreeOrders = new Map<string, Record<string, unknown>>();
+
+function getIstTodayStr(): string {
+  const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+  return istNow.toISOString().slice(0, 10);
+}
+
+function getQuotaLimitsFromSettings(settings: Record<string, unknown> | null): { freeLimit: number; dailyLimit: number } {
+  const rawFree = settings?.freeVideoLimit;
+  const rawDaily = settings?.premiumDailyLimit;
+  const freeLimit =
+    rawFree !== undefined && rawFree !== '' && Number.isFinite(Number(rawFree))
+      ? Math.max(0, Number(rawFree))
+      : FREE_VIDEO_LIMIT;
+  const dailyLimit =
+    rawDaily !== undefined && rawDaily !== '' && Number.isFinite(Number(rawDaily))
+      ? Math.max(1, Number(rawDaily))
+      : PREMIUM_DAILY_LIMIT;
+  return { freeLimit, dailyLimit };
+}
+
+function extractQuotaSummary(
+  user: Partial<LocalUserRecord> | null | undefined,
+  freeLimit: number,
+  dailyLimit: number
+) {
+  const today = getIstTodayStr();
+  const freeVideoIds = Array.isArray(user?.freeVideoIds)
+    ? user!.freeVideoIds.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  const dailyDate = String(user?.dailyDate || '').trim();
+  const dailyVideoIds =
+    dailyDate === today && Array.isArray(user?.dailyVideoIds)
+      ? user!.dailyVideoIds.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+  return {
+    freeUsed: freeVideoIds.length,
+    freeLimit,
+    dailyUsed: dailyVideoIds.length,
+    dailyLimit,
+    dailyDate: today,
+    freeVideoIds,
+    dailyVideoIds,
+  };
+}
+
+async function getRazorpayCredentials(settings?: Record<string, unknown> | null): Promise<{
+  keyId: string;
+  keySecret: string;
+  webhookSecret: string;
+}> {
+  const resolvedSettings = settings ?? (await rtdbGet<Record<string, unknown>>('settings'));
+  const priv = await rtdbGet<Record<string, unknown>>('private_settings/razorpay');
+  const keyId = String(resolvedSettings?.razorpayKeyId || RAZORPAY_KEY_ID || '').trim();
+  const keySecret = String(priv?.keySecret || RAZORPAY_KEY_SECRET || '').trim();
+  const webhookSecret = String(priv?.webhookSecret || RAZORPAY_WEBHOOK_SECRET || '').trim();
+  return { keyId, keySecret, webhookSecret };
+}
+
+async function getCashfreeCredentials(settings?: Record<string, unknown> | null): Promise<{
+  appId: string;
+  secretKey: string;
+  env: 'production' | 'sandbox';
+}> {
+  const resolvedSettings = settings ?? (await rtdbGet<Record<string, unknown>>('settings'));
+  const priv = await rtdbGet<Record<string, unknown>>('private_settings/cashfree');
+  const appId = String(resolvedSettings?.cashfreeAppId || CASHFREE_APP_ID || '').trim();
+  const secretKey = String(priv?.secretKey || CASHFREE_SECRET_KEY || '').trim();
+  const rawEnv = String(resolvedSettings?.cashfreeEnv || CASHFREE_ENV || '').trim().toLowerCase();
+  const env: 'production' | 'sandbox' =
+    rawEnv === 'sandbox' || (rawEnv !== 'production' && (secretKey.startsWith('cfsk_ma_test_') || appId.toUpperCase().startsWith('TEST')))
+      ? 'sandbox'
+      : 'production';
+  return { appId, secretKey, env };
+}
 
 function signValue(payload: string): string {
   return crypto.createHmac('sha256', SIGNING_SECRET).update(payload).digest('hex');
@@ -902,7 +994,14 @@ async function createApp() {
     }
     return next();
   });
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
 
   app.get('/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', service: 'hot-in-hot-web', dbMode: getDbMode(), timestamp: Date.now() });
@@ -968,13 +1067,16 @@ async function createApp() {
       'feedbackChannelUrl',
       'premiumEnabled',
       'verificationEnabled',
-      'freeDelayDays',
-      'freeDelayUpdatedAt',
+      'freeVideoLimit',
+      'premiumDailyLimit',
+      'cashfreeAppId',
+      'cashfreeEnv',
+      'razorpayKeyId',
       'passwordUpdatedAt',
       'userSongs',
       'commentNotice',
     ];
-    const safeSettings: Record<string, unknown> = {};
+    const safeSettings: Record<string, unknown> = { freeDelayDays: 0 };
     if (rawSettings && typeof rawSettings === 'object') {
       for (const k of safeKeys) {
         if (k in rawSettings) safeSettings[k] = rawSettings[k];
@@ -1004,6 +1106,11 @@ async function createApp() {
       rtdbGet<Record<string, unknown>>('settings'),
       getActivePasswordInfo(),
     ]);
+    const [rzp, cf] = await Promise.all([
+      getRazorpayCredentials(settings),
+      getCashfreeCredentials(settings),
+    ]);
+    const { freeLimit, dailyLimit } = getQuotaLimitsFromSettings(settings);
 
     const premiumEnabled =
       settings && typeof settings.premiumEnabled === 'boolean'
@@ -1013,17 +1120,19 @@ async function createApp() {
       settings && typeof settings.verificationEnabled === 'boolean'
         ? settings.verificationEnabled
         : VERIFICATION_ENABLED;
-    const freeDelayDays =
-      settings && settings.freeDelayDays !== undefined && settings.freeDelayDays !== ''
-        ? Math.max(0, Number(settings.freeDelayDays) || 0)
-        : FREE_DELAY_DAYS;
 
     res.json({
       passwordRequired: Boolean(passInfo.password),
       passwordUpdatedAt: passInfo.updatedAt,
       premiumEnabled,
       verificationEnabled,
-      freeDelayDays,
+      freeDelayDays: 0,
+      freeVideoLimit: freeLimit,
+      premiumDailyLimit: dailyLimit,
+      cashfreeEnabled: Boolean(cf.appId && cf.secretKey),
+      cashfreeEnv: cf.env,
+      razorpayEnabled: Boolean(rzp.keyId && rzp.keySecret),
+      razorpayKeyId: rzp.keyId && rzp.keySecret ? rzp.keyId : '',
       upiId: String(settings?.upiId || UPI_ID || ''),
       paymentQrImageUrl: String(settings?.paymentQrUrl || PAYMENT_QR_IMAGE_URL || ''),
       howToVerifyVideoUrl: String(settings?.howToVerifyUrl || HOW_TO_VERIFY_VIDEO_URL || ''),
@@ -1438,6 +1547,8 @@ async function createApp() {
       Number(existingLocal?.premiumExpiresAt || 0)
     );
     const isPremium = Boolean(expiresAt > now && (premUser?.active !== false || rtdbUser?.isPremium || existingLocal?.isPremium));
+    const { freeLimit, dailyLimit } = getQuotaLimitsFromSettings(settings);
+    const quota = extractQuotaSummary(rtdbUser || existingLocal, freeLimit, dailyLimit);
 
     const profile: LocalUserRecord = {
       userKey,
@@ -1446,6 +1557,9 @@ async function createApp() {
       isPremium,
       premiumPlan: premUser?.planLabel || rtdbUser?.premiumPlan || existingLocal?.premiumPlan,
       premiumExpiresAt: expiresAt || undefined,
+      freeVideoIds: quota.freeVideoIds,
+      dailyVideoIds: quota.dailyVideoIds,
+      dailyDate: quota.dailyDate,
       likedMovies: Array.isArray(rtdbUser?.likedMovies)
         ? rtdbUser!.likedMovies
         : existingLocal?.likedMovies || [],
@@ -1489,7 +1603,7 @@ async function createApp() {
         });
         const planLine = isPremium
           ? `👑 Active Premium (${escapeHtml(String(profile.premiumPlan || 'VIP'))})`
-          : '🆓 Free Member';
+          : `🆓 Free Member (${quota.freeUsed}/${quota.freeLimit} videos)`;
         const formattedTime = new Date(now).toUTCString();
         const alertText = [
           '<b>👤 Member Profile Login</b>',
@@ -1512,22 +1626,34 @@ async function createApp() {
       }
     })();
 
-    return res.json({ ok: true, profile });
+    return res.json({
+      ok: true,
+      profile: {
+        ...profile,
+        freeUsed: quota.freeUsed,
+        freeLimit: quota.freeLimit,
+        dailyUsed: quota.dailyUsed,
+        dailyLimit: quota.dailyLimit,
+      },
+    });
   });
 
   app.get('/api/user/profile', async (req: Request, res: Response) => {
     const rawKey = typeof req.query.userKey === 'string' ? req.query.userKey : '';
     if (!rawKey) return res.status(400).json({ ok: false });
     const userKey = sanitizeUserKey(rawKey);
-    const [rtdbUser, premUser] = await Promise.all([
+    const [rtdbUser, premUser, settings] = await Promise.all([
       rtdbGet<Partial<LocalUserRecord>>(`users/${userKey}`),
       rtdbGet<{ expiresAt?: number; planLabel?: string; active?: boolean }>(`premium_users/${userKey}`),
+      rtdbGet<Record<string, unknown>>('settings'),
     ]);
     const existingLocal = localUsers.get(userKey);
     const merged = { ...(existingLocal || {}), ...(rtdbUser || {}), userKey };
     const now = Date.now();
     const expiresAt = Math.max(Number(premUser?.expiresAt || 0), Number(merged.premiumExpiresAt || 0));
     const isPremium = Boolean(expiresAt > now && (premUser?.active !== false || merged.isPremium));
+    const { freeLimit, dailyLimit } = getQuotaLimitsFromSettings(settings);
+    const quota = extractQuotaSummary(merged, freeLimit, dailyLimit);
     return res.json({
       ok: true,
       profile: {
@@ -1537,6 +1663,13 @@ async function createApp() {
         isPremium,
         premiumPlan: premUser?.planLabel || merged.premiumPlan,
         premiumExpiresAt: expiresAt || undefined,
+        freeUsed: quota.freeUsed,
+        freeLimit: quota.freeLimit,
+        dailyUsed: quota.dailyUsed,
+        dailyLimit: quota.dailyLimit,
+        freeVideoIds: quota.freeVideoIds,
+        dailyVideoIds: quota.dailyVideoIds,
+        dailyDate: quota.dailyDate,
         likedMovies: Array.isArray(merged.likedMovies) ? merged.likedMovies : [],
         watchHistory: Array.isArray(merged.watchHistory) ? merged.watchHistory : [],
       },
@@ -1569,6 +1702,707 @@ async function createApp() {
       ...(watchHistory ? { watchHistory } : {}),
       updatedAt: Date.now(),
     });
+    return res.json({ ok: true });
+  });
+
+  app.post('/api/quota/consume', async (req: Request, res: Response) => {
+    const rawKey = typeof req.body?.userKey === 'string' ? req.body.userKey.trim() : '';
+    const movieId = typeof req.body?.movieId === 'string' ? req.body.movieId.trim().slice(0, 120) : '';
+    if (!rawKey || !movieId) {
+      return res.status(400).json({ ok: false, allowed: false, message: 'userKey and movieId are required.' });
+    }
+    const userKey = sanitizeUserKey(rawKey);
+    const [rtdbUser, premUser, settings] = await Promise.all([
+      rtdbGet<Partial<LocalUserRecord>>(`users/${userKey}`),
+      rtdbGet<{ expiresAt?: number; planLabel?: string; active?: boolean }>(`premium_users/${userKey}`),
+      rtdbGet<Record<string, unknown>>('settings'),
+    ]);
+    const existingLocal = localUsers.get(userKey);
+    const merged: Partial<LocalUserRecord> = { ...(existingLocal || {}), ...(rtdbUser || {}), userKey };
+    const now = Date.now();
+    const expiresAt = Math.max(Number(premUser?.expiresAt || 0), Number(merged.premiumExpiresAt || 0));
+    const isPremium = Boolean(expiresAt > now && (premUser?.active !== false || merged.isPremium));
+    const { freeLimit, dailyLimit } = getQuotaLimitsFromSettings(settings);
+    const quota = extractQuotaSummary(merged, freeLimit, dailyLimit);
+
+    if (isPremium) {
+      if (quota.dailyVideoIds.includes(movieId)) {
+        return res.json({
+          ok: true,
+          allowed: true,
+          alreadyCounted: true,
+          isPremium: true,
+          freeUsed: quota.freeUsed,
+          freeLimit,
+          dailyUsed: quota.dailyUsed,
+          dailyLimit,
+          dailyDate: quota.dailyDate,
+        });
+      }
+      if (quota.dailyUsed >= dailyLimit) {
+        return res.json({
+          ok: true,
+          allowed: false,
+          reason: 'premium_daily_limit',
+          isPremium: true,
+          freeUsed: quota.freeUsed,
+          freeLimit,
+          dailyUsed: quota.dailyUsed,
+          dailyLimit,
+          dailyDate: quota.dailyDate,
+          message: `Aaj ki Premium limit (${dailyLimit}/${dailyLimit} files) poori ho gayi hai! Kal subah 12:00 AM IST pe dubara ${dailyLimit} files reset hongi.`,
+        });
+      }
+      const nextDaily = [...quota.dailyVideoIds, movieId].slice(-1000);
+      localUsers.set(userKey, {
+        ...(existingLocal || { userKey, name: merged.name || 'Member', email: merged.email || '', isPremium: true, likedMovies: [], watchHistory: [] }),
+        dailyDate: quota.dailyDate,
+        dailyVideoIds: nextDaily,
+      });
+      await rtdbPatch(`users/${userKey}`, {
+        userKey,
+        dailyDate: quota.dailyDate,
+        dailyVideoIds: nextDaily,
+        updatedAt: now,
+      });
+      return res.json({
+        ok: true,
+        allowed: true,
+        alreadyCounted: false,
+        isPremium: true,
+        freeUsed: quota.freeUsed,
+        freeLimit,
+        dailyUsed: nextDaily.length,
+        dailyLimit,
+        dailyDate: quota.dailyDate,
+      });
+    }
+
+    if (quota.freeVideoIds.includes(movieId)) {
+      return res.json({
+        ok: true,
+        allowed: true,
+        alreadyCounted: true,
+        isPremium: false,
+        freeUsed: quota.freeUsed,
+        freeLimit,
+        dailyUsed: quota.dailyUsed,
+        dailyLimit,
+        dailyDate: quota.dailyDate,
+      });
+    }
+    if (quota.freeUsed >= freeLimit) {
+      return res.json({
+        ok: true,
+        allowed: false,
+        reason: 'free_limit_reached',
+        isPremium: false,
+        freeUsed: quota.freeUsed,
+        freeLimit,
+        dailyUsed: quota.dailyUsed,
+        dailyLimit,
+        dailyDate: quota.dailyDate,
+        message: `Aapke ${freeLimit} free videos complete ho gaye hain! Aage videos aur roz ${dailyLimit} files paane ke liye Premium buy karein.`,
+      });
+    }
+    const nextFree = [...quota.freeVideoIds, movieId].slice(-500);
+    localUsers.set(userKey, {
+      ...(existingLocal || { userKey, name: merged.name || 'Member', email: merged.email || '', isPremium: false, likedMovies: [], watchHistory: [] }),
+      freeVideoIds: nextFree,
+    });
+    await rtdbPatch(`users/${userKey}`, {
+      userKey,
+      freeVideoIds: nextFree,
+      updatedAt: now,
+    });
+    return res.json({
+      ok: true,
+      allowed: true,
+      alreadyCounted: false,
+      isPremium: false,
+      freeUsed: nextFree.length,
+      freeLimit,
+      dailyUsed: quota.dailyUsed,
+      dailyLimit,
+      dailyDate: quota.dailyDate,
+    });
+  });
+
+  async function activateRazorpayOrderOnce(
+    orderId: string,
+    paymentId: string,
+    sourceLabel = 'checkout'
+  ): Promise<{ ok: boolean; message: string; order?: Record<string, unknown> }> {
+    const order =
+      localRazorpayOrders.get(orderId) || (await rtdbGet<Record<string, unknown>>(`razorpay_orders/${orderId}`));
+    if (!order) {
+      return { ok: false, message: 'Razorpay order record not found.' };
+    }
+    if (order.status === 'paid') {
+      return { ok: true, message: 'Already activated', order };
+    }
+    const userKey = String(order.userKey || '').trim();
+    const days = Number(order.days || 30);
+    const planLabel = String(order.planLabel || `${days} Days Premium`).trim();
+    const amount = Number(order.amount || 0);
+    const name = String(order.name || '').trim();
+    const email = String(order.email || '').trim();
+    const tgUid = String(order.telegramUserId || '').trim();
+    if (!userKey) {
+      return { ok: false, message: 'Invalid order userKey' };
+    }
+
+    const nowMs = Date.now();
+    const [existingPrem, existingUser] = await Promise.all([
+      rtdbGet<{ expiresAt?: number }>(`premium_users/${userKey}`),
+      rtdbGet<Partial<LocalUserRecord> & { createdAt?: number; telegramUserId?: string }>(`users/${userKey}`),
+    ]);
+    const currentExp = Math.max(Number(existingPrem?.expiresAt || 0), Number(existingUser?.premiumExpiresAt || 0));
+    const baseMs = currentExp > nowMs ? currentExp : nowMs;
+    const expiresAt = baseMs + days * 86400 * 1000;
+
+    await Promise.all([
+      rtdbPut(`premium_users/${userKey}`, {
+        userKey,
+        active: true,
+        days,
+        planLabel,
+        grantedAt: nowMs,
+        expiresAt,
+      }),
+      rtdbPatch(`users/${userKey}`, {
+        userKey,
+        ...(name && !existingUser?.name ? { name } : {}),
+        ...(email && !existingUser?.email ? { email } : {}),
+        ...(tgUid && !existingUser?.telegramUserId ? { telegramUserId: tgUid } : {}),
+        createdAt: Number(existingUser?.createdAt || nowMs),
+        isPremium: true,
+        premiumPlan: planLabel,
+        premiumExpiresAt: expiresAt,
+        updatedAt: nowMs,
+      }),
+    ]);
+
+    const prevLocal = localUsers.get(userKey);
+    localUsers.set(userKey, {
+      ...(prevLocal || { userKey, name: name || 'Member', email, likedMovies: [], watchHistory: [] }),
+      isPremium: true,
+      premiumPlan: planLabel,
+      premiumExpiresAt: expiresAt,
+    });
+
+    const paidPatch = {
+      status: 'paid',
+      paymentId,
+      paidAt: nowMs,
+      activatedBy: sourceLabel,
+      expiresAt,
+    };
+    const mergedOrder = { ...order, ...paidPatch };
+    localRazorpayOrders.set(orderId, mergedOrder);
+    await rtdbPatch(`razorpay_orders/${orderId}`, paidPatch);
+
+    void (async () => {
+      try {
+        const settings = await rtdbGet<Record<string, unknown>>('settings');
+        const expStr = new Date(expiresAt).toUTCString();
+        const text = [
+          '<b>💳 Razorpay Auto-Activated VIP Premium</b>',
+          '<b>Status:</b> ✅ Paid & Auto-Activated',
+          `<b>User Key:</b> <code>${escapeHtml(userKey)}</code>`,
+          `<b>Name:</b> ${escapeHtml(name || userKey)}`,
+          email ? `<b>Email:</b> <code>${escapeHtml(email)}</code>` : '',
+          `<b>Plan:</b> ${escapeHtml(planLabel)} (${days} Days)`,
+          `<b>Amount:</b> ₹${amount}`,
+          `<b>Payment ID:</b> <code>${escapeHtml(paymentId)}</code>`,
+          `<b>Order ID:</b> <code>${escapeHtml(orderId)}</code>`,
+          `<b>Expires At:</b> ${escapeHtml(expStr)}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+        await sendChannelOrOwnerNotification(getApprovalChannelTarget(settings), text);
+      } catch {
+        // Non-blocking notify
+      }
+    })();
+
+    return { ok: true, message: 'Activated', order: mergedOrder };
+  }
+
+  app.post('/api/razorpay/order', async (req: Request, res: Response) => {
+    const planId = typeof req.body?.planId === 'string' ? req.body.planId.trim() : '';
+    const plan = SERVER_PREMIUM_PLANS[planId];
+    if (!plan) {
+      return res.status(400).json({ ok: false, message: 'Invalid plan selected.' });
+    }
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 120) : '';
+    const telegramUserId =
+      typeof req.body?.telegramUserId === 'string' ? req.body.telegramUserId.trim().slice(0, 40) : '';
+    const rawUserKey =
+      (typeof req.body?.userKey === 'string' && req.body.userKey.trim()) || telegramUserId || email || name;
+    if (!rawUserKey) {
+      return res.status(400).json({ ok: false, message: 'User ID, Name, or Email is required.' });
+    }
+
+    const userKey = sanitizeUserKey(rawUserKey);
+    const rzp = await getRazorpayCredentials();
+    if (!rzp.keyId || !rzp.keySecret) {
+      return res.status(503).json({
+        ok: false,
+        message: 'Razorpay auto-checkout abhi configure nahi hai. Admin /setrazorpay set karein.',
+      });
+    }
+
+    const amountInr = plan.price;
+    const amountPaise = amountInr * 100;
+    const receipt = `hih_${crypto.randomBytes(6).toString('hex')}`;
+    const authHeader = 'Basic ' + Buffer.from(`${rzp.keyId}:${rzp.keySecret}`).toString('base64');
+
+    let orderId = '';
+    try {
+      const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          currency: 'INR',
+          receipt,
+          notes: { planId: plan.id, userKey, days: String(plan.days) },
+        }),
+      });
+      const rawRzpText = await rzpRes.text();
+      let rzpData: { id?: string; error?: { description?: string } } = {};
+      try {
+        rzpData = JSON.parse(rawRzpText) as { id?: string; error?: { description?: string } };
+      } catch {
+        rzpData = {};
+      }
+      if (!rzpRes.ok || !rzpData.id) {
+        return res.status(502).json({
+          ok: false,
+          message: rzpData.error?.description || `Razorpay order creation failed (HTTP ${rzpRes.status}).`,
+        });
+      }
+      orderId = rzpData.id;
+    } catch {
+      return res.status(502).json({ ok: false, message: 'Unable to reach Razorpay servers.' });
+    }
+
+    const orderRecord = {
+      orderId,
+      receipt,
+      userKey,
+      telegramUserId,
+      name: name || telegramUserId || userKey,
+      email,
+      planId: plan.id,
+      planLabel: plan.label,
+      days: plan.days,
+      amount: amountInr,
+      amountPaise,
+      currency: 'INR',
+      status: 'created',
+      createdAt: Date.now(),
+    };
+    localRazorpayOrders.set(orderId, orderRecord);
+    await rtdbPut(`razorpay_orders/${orderId}`, orderRecord);
+
+    return res.json({
+      ok: true,
+      orderId,
+      keyId: rzp.keyId,
+      amount: amountInr,
+      amountPaise,
+      currency: 'INR',
+      planId: plan.id,
+      planLabel: plan.label,
+      days: plan.days,
+      userKey,
+    });
+  });
+
+  app.post('/api/razorpay/verify', async (req: Request, res: Response) => {
+    const orderId = typeof req.body?.razorpay_order_id === 'string' ? req.body.razorpay_order_id.trim() : '';
+    const paymentId = typeof req.body?.razorpay_payment_id === 'string' ? req.body.razorpay_payment_id.trim() : '';
+    const signature = typeof req.body?.razorpay_signature === 'string' ? req.body.razorpay_signature.trim() : '';
+    if (!orderId || !paymentId || !signature) {
+      return res.status(400).json({ ok: false, message: 'Missing Razorpay payment fields.' });
+    }
+    const rzp = await getRazorpayCredentials();
+    if (!rzp.keySecret) {
+      return res.status(503).json({ ok: false, message: 'Razorpay secret not configured.' });
+    }
+    const expectedSig = crypto.createHmac('sha256', rzp.keySecret).update(`${orderId}|${paymentId}`).digest('hex');
+    const sigBuf = Buffer.from(signature, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return res.status(400).json({ ok: false, message: 'Payment signature verification failed.' });
+    }
+
+    const result = await activateRazorpayOrderOnce(orderId, paymentId, 'checkout');
+    if (!result.ok || !result.order) {
+      return res.status(404).json({ ok: false, message: result.message });
+    }
+    return res.json({
+      ok: true,
+      userKey: result.order.userKey,
+      planLabel: result.order.planLabel,
+      days: result.order.days,
+      expiresAt: result.order.expiresAt,
+      paymentId,
+      message: 'Payment verified! VIP Premium automatically activate ho gaya hai.',
+    });
+  });
+
+  app.post('/api/razorpay/webhook', async (req: Request, res: Response) => {
+    const sig = String(req.get('x-razorpay-signature') || '').trim();
+    const rawBuf = (req as Request & { rawBody?: Buffer }).rawBody;
+    const rzp = await getRazorpayCredentials();
+    const verifySecret = rzp.webhookSecret || rzp.keySecret;
+    if (!verifySecret || !sig || !rawBuf) {
+      return res.status(400).json({ ok: false });
+    }
+    const expectedSig = crypto.createHmac('sha256', verifySecret).update(rawBuf).digest('hex');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return res.status(400).json({ ok: false, message: 'Invalid webhook signature.' });
+    }
+    const eventName = String(req.body?.event || '');
+    if (eventName === 'payment.captured' || eventName === 'order.paid') {
+      const paymentEntity = req.body?.payload?.payment?.entity || {};
+      const orderEntity = req.body?.payload?.order?.entity || {};
+      const orderId = String(paymentEntity.order_id || orderEntity.id || '').trim();
+      const paymentId = String(paymentEntity.id || '').trim();
+      if (orderId && paymentId) {
+        await activateRazorpayOrderOnce(orderId, paymentId, 'webhook');
+      }
+    }
+    return res.json({ ok: true });
+  });
+
+  function cashfreeApiBase(cfEnv: 'production' | 'sandbox'): string {
+    return cfEnv === 'sandbox' ? 'https://sandbox.cashfree.com/pg' : 'https://api.cashfree.com/pg';
+  }
+
+  async function activateCashfreeOrderOnce(
+    orderId: string,
+    paymentId: string,
+    sourceLabel = 'checkout'
+  ): Promise<{ ok: boolean; message: string; order?: Record<string, unknown> }> {
+    const order =
+      localCashfreeOrders.get(orderId) || (await rtdbGet<Record<string, unknown>>(`cashfree_orders/${orderId}`));
+    if (!order) {
+      return { ok: false, message: 'Cashfree order record not found.' };
+    }
+    if (order.status === 'paid') {
+      return { ok: true, message: 'Already activated', order };
+    }
+    const userKey = String(order.userKey || '').trim();
+    const days = Number(order.days || 30);
+    const planLabel = String(order.planLabel || `${days} Days Premium`).trim();
+    const amount = Number(order.amount || 0);
+    const name = String(order.name || '').trim();
+    const email = String(order.email || '').trim();
+    const tgUid = String(order.telegramUserId || '').trim();
+    if (!userKey) {
+      return { ok: false, message: 'Invalid order userKey' };
+    }
+
+    const nowMs = Date.now();
+    const [existingPrem, existingUser] = await Promise.all([
+      rtdbGet<{ expiresAt?: number }>(`premium_users/${userKey}`),
+      rtdbGet<Partial<LocalUserRecord> & { createdAt?: number; telegramUserId?: string }>(`users/${userKey}`),
+    ]);
+    const currentExp = Math.max(Number(existingPrem?.expiresAt || 0), Number(existingUser?.premiumExpiresAt || 0));
+    const baseMs = currentExp > nowMs ? currentExp : nowMs;
+    const expiresAt = baseMs + days * 86400 * 1000;
+
+    await Promise.all([
+      rtdbPut(`premium_users/${userKey}`, {
+        userKey,
+        active: true,
+        days,
+        planLabel,
+        grantedAt: nowMs,
+        expiresAt,
+      }),
+      rtdbPatch(`users/${userKey}`, {
+        userKey,
+        ...(name && !existingUser?.name ? { name } : {}),
+        ...(email && !existingUser?.email ? { email } : {}),
+        ...(tgUid && !existingUser?.telegramUserId ? { telegramUserId: tgUid } : {}),
+        createdAt: Number(existingUser?.createdAt || nowMs),
+        isPremium: true,
+        premiumPlan: planLabel,
+        premiumExpiresAt: expiresAt,
+        updatedAt: nowMs,
+      }),
+    ]);
+
+    const prevLocal = localUsers.get(userKey);
+    localUsers.set(userKey, {
+      ...(prevLocal || { userKey, name: name || 'Member', email, likedMovies: [], watchHistory: [] }),
+      isPremium: true,
+      premiumPlan: planLabel,
+      premiumExpiresAt: expiresAt,
+    });
+
+    const paidPatch = {
+      status: 'paid',
+      paymentId,
+      paidAt: nowMs,
+      activatedBy: sourceLabel,
+      expiresAt,
+    };
+    const mergedOrder = { ...order, ...paidPatch };
+    localCashfreeOrders.set(orderId, mergedOrder);
+    await rtdbPatch(`cashfree_orders/${orderId}`, paidPatch);
+
+    void (async () => {
+      try {
+        const settings = await rtdbGet<Record<string, unknown>>('settings');
+        const expStr = new Date(expiresAt).toUTCString();
+        const text = [
+          '<b>💳 Cashfree Auto-Activated VIP Premium</b>',
+          '<b>Status:</b> ✅ Paid & Auto-Activated',
+          `<b>User Key:</b> <code>${escapeHtml(userKey)}</code>`,
+          `<b>Name:</b> ${escapeHtml(name || userKey)}`,
+          email ? `<b>Email:</b> <code>${escapeHtml(email)}</code>` : '',
+          `<b>Plan:</b> ${escapeHtml(planLabel)} (${days} Days)`,
+          `<b>Amount:</b> ₹${amount}`,
+          `<b>Payment ID:</b> <code>${escapeHtml(paymentId)}</code>`,
+          `<b>Order ID:</b> <code>${escapeHtml(orderId)}</code>`,
+          `<b>Expires At:</b> ${escapeHtml(expStr)}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+        await sendChannelOrOwnerNotification(getApprovalChannelTarget(settings), text);
+      } catch {
+        // Non-blocking notify
+      }
+    })();
+
+    return { ok: true, message: 'Activated', order: mergedOrder };
+  }
+
+  app.post('/api/cashfree/order', async (req: Request, res: Response) => {
+    const planId = typeof req.body?.planId === 'string' ? req.body.planId.trim() : '';
+    const plan = SERVER_PREMIUM_PLANS[planId];
+    if (!plan) {
+      return res.status(400).json({ ok: false, message: 'Invalid plan selected.' });
+    }
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 120) : '';
+    const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.replace(/\D/g, '') : '';
+    const customerPhone = rawPhone.length >= 10 ? rawPhone.slice(-10) : '9999999999';
+    const telegramUserId =
+      typeof req.body?.telegramUserId === 'string' ? req.body.telegramUserId.trim().slice(0, 40) : '';
+    const rawUserKey =
+      (typeof req.body?.userKey === 'string' && req.body.userKey.trim()) || telegramUserId || email || name;
+    if (!rawUserKey) {
+      return res.status(400).json({ ok: false, message: 'User ID, Name, or Email is required.' });
+    }
+
+    const userKey = sanitizeUserKey(rawUserKey);
+    const cf = await getCashfreeCredentials();
+    if (!cf.appId || !cf.secretKey) {
+      return res.status(503).json({
+        ok: false,
+        message: 'Cashfree auto-checkout abhi configure nahi hai. Admin /setcashfree set karein.',
+      });
+    }
+
+    const orderId = `hih_cf_${crypto.randomBytes(8).toString('hex')}`;
+    const origin = getEffectiveBaseUrl(req).replace(/\/+$/, '');
+    const returnUrl = `${origin}/?cf_order_id=${encodeURIComponent(orderId)}`;
+    const customerId = userKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 45) || 'member';
+
+    let paymentSessionId = '';
+    try {
+      const cfRes = await fetch(`${cashfreeApiBase(cf.env)}/orders`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-version': '2023-08-01',
+          'x-client-id': cf.appId,
+          'x-client-secret': cf.secretKey,
+        },
+        body: JSON.stringify({
+          order_id: orderId,
+          order_amount: plan.price,
+          order_currency: 'INR',
+          customer_details: {
+            customer_id: customerId,
+            customer_name: name || userKey,
+            customer_email: email || `${customerId}@hotinhot.local`,
+            customer_phone: customerPhone,
+          },
+          order_meta: {
+            return_url: returnUrl,
+          },
+          order_note: `${plan.label} (${plan.days}d)`,
+        }),
+      });
+      const rawCfText = await cfRes.text();
+      let cfData: { payment_session_id?: string; message?: string } = {};
+      try {
+        cfData = JSON.parse(rawCfText) as { payment_session_id?: string; message?: string };
+      } catch {
+        cfData = {};
+      }
+      if (!cfRes.ok || !cfData.payment_session_id) {
+        return res.status(502).json({
+          ok: false,
+          message: cfData.message || `Cashfree order creation failed (HTTP ${cfRes.status}).`,
+        });
+      }
+      paymentSessionId = cfData.payment_session_id;
+    } catch {
+      return res.status(502).json({ ok: false, message: 'Unable to reach Cashfree servers.' });
+    }
+
+    const orderRecord = {
+      orderId,
+      paymentSessionId,
+      userKey,
+      telegramUserId,
+      name: name || telegramUserId || userKey,
+      email,
+      planId: plan.id,
+      planLabel: plan.label,
+      days: plan.days,
+      amount: plan.price,
+      currency: 'INR',
+      cashfreeEnv: cf.env,
+      status: 'created',
+      createdAt: Date.now(),
+    };
+    localCashfreeOrders.set(orderId, orderRecord);
+    await rtdbPut(`cashfree_orders/${orderId}`, orderRecord);
+
+    return res.json({
+      ok: true,
+      orderId,
+      paymentSessionId,
+      cashfreeEnv: cf.env,
+      amount: plan.price,
+      currency: 'INR',
+      planId: plan.id,
+      planLabel: plan.label,
+      days: plan.days,
+      userKey,
+    });
+  });
+
+  app.post('/api/cashfree/verify', async (req: Request, res: Response) => {
+    const orderId = typeof req.body?.orderId === 'string'
+      ? req.body.orderId.trim()
+      : typeof req.body?.order_id === 'string'
+      ? req.body.order_id.trim()
+      : '';
+    if (!orderId || !/^[A-Za-z0-9_-]{6,64}$/.test(orderId)) {
+      return res.status(400).json({ ok: false, message: 'Invalid Cashfree order ID.' });
+    }
+
+    const order =
+      localCashfreeOrders.get(orderId) || (await rtdbGet<Record<string, unknown>>(`cashfree_orders/${orderId}`));
+    if (!order) {
+      return res.status(404).json({ ok: false, message: 'Cashfree order record not found.' });
+    }
+    if (order.status === 'paid') {
+      return res.json({
+        ok: true,
+        userKey: order.userKey,
+        planLabel: order.planLabel,
+        days: order.days,
+        expiresAt: order.expiresAt,
+        paymentId: order.paymentId,
+        message: 'Payment already verified! VIP Premium active hai.',
+      });
+    }
+
+    const cf = await getCashfreeCredentials();
+    if (!cf.appId || !cf.secretKey) {
+      return res.status(503).json({ ok: false, message: 'Cashfree credentials not configured.' });
+    }
+    const orderEnv: 'production' | 'sandbox' =
+      order.cashfreeEnv === 'sandbox' ? 'sandbox' : cf.env;
+
+    try {
+      const cfRes = await fetch(`${cashfreeApiBase(orderEnv)}/orders/${encodeURIComponent(orderId)}`, {
+        method: 'GET',
+        headers: {
+          'x-api-version': '2023-08-01',
+          'x-client-id': cf.appId,
+          'x-client-secret': cf.secretKey,
+        },
+      });
+      const cfData = (await cfRes.json()) as {
+        order_status?: string;
+        order_amount?: number;
+        cf_order_id?: string | number;
+      };
+      const statusStr = String(cfData.order_status || '').toUpperCase();
+      const paidAmt = Number(cfData.order_amount || 0);
+      const expectedAmt = Number(order.amount || 0);
+      if (!cfRes.ok || statusStr !== 'PAID' || paidAmt + 0.01 < expectedAmt) {
+        return res.status(400).json({
+          ok: false,
+          orderStatus: statusStr || 'PENDING',
+          message: `Payment abhi complete nahi hua (${statusStr || 'PENDING'}).`,
+        });
+      }
+
+      const paymentId = String(cfData.cf_order_id || orderId);
+      const result = await activateCashfreeOrderOnce(orderId, paymentId, 'checkout');
+      if (!result.ok || !result.order) {
+        return res.status(404).json({ ok: false, message: result.message });
+      }
+      return res.json({
+        ok: true,
+        userKey: result.order.userKey,
+        planLabel: result.order.planLabel,
+        days: result.order.days,
+        expiresAt: result.order.expiresAt,
+        paymentId,
+        message: 'Cashfree payment verified! VIP Premium automatically activate ho gaya hai.',
+      });
+    } catch {
+      return res.status(502).json({ ok: false, message: 'Unable to verify payment with Cashfree.' });
+    }
+  });
+
+  app.post('/api/cashfree/webhook', async (req: Request, res: Response) => {
+    const sig = String(req.get('x-webhook-signature') || '').trim();
+    const ts = String(req.get('x-webhook-timestamp') || '').trim();
+    const rawBuf = (req as Request & { rawBody?: Buffer }).rawBody;
+    const cf = await getCashfreeCredentials();
+    if (!cf.secretKey || !sig || !ts || !rawBuf) {
+      return res.status(400).json({ ok: false });
+    }
+
+    const signedPayload = Buffer.concat([Buffer.from(ts, 'utf8'), rawBuf]);
+    const expectedB64 = crypto.createHmac('sha256', cf.secretKey).update(signedPayload).digest('base64');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expectedB64, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return res.status(400).json({ ok: false, message: 'Invalid Cashfree webhook signature.' });
+    }
+
+    const eventType = String(req.body?.type || '').toUpperCase();
+    const orderObj = req.body?.data?.order || {};
+    const payObj = req.body?.data?.payment || {};
+    const orderId = String(orderObj.order_id || '').trim();
+    const payStatus = String(payObj.payment_status || '').toUpperCase();
+    const paymentId = String(payObj.cf_payment_id || orderObj.cf_order_id || orderId).trim();
+    if (orderId && (eventType === 'PAYMENT_SUCCESS_WEBHOOK' || payStatus === 'SUCCESS')) {
+      await activateCashfreeOrderOnce(orderId, paymentId, 'webhook');
+    }
     return res.json({ ok: true });
   });
 

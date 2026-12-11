@@ -18,6 +18,7 @@ import time
 import traceback
 from typing import Any, Optional
 from urllib.parse import quote
+import aiohttp
 from pyrogram import Client, filters
 from pyrogram.errors import FloodWait
 from pyrogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -139,14 +140,9 @@ def _format_title_with_year(movie: dict[str, Any]) -> str:
 
 
 
-def _get_free_delay_days(settings: dict[str, Any]) -> int:
-    raw = settings.get("freeDelayDays")
-    if raw is None or raw == "":
-        return Config.FREE_DELAY_DAYS
-    try:
-        return max(0, int(raw))
-    except (TypeError, ValueError):
-        return Config.FREE_DELAY_DAYS
+def _get_free_delay_days(_settings: dict[str, Any]) -> int:
+    # 2-day delay lock retired in favor of 5-free / 50-daily-premium quota
+    return 0
 
 
 def _is_premium_enabled(settings: dict[str, Any]) -> bool:
@@ -272,31 +268,33 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             uid = message.from_user.id if message.from_user else 0
             title_with_year = _format_title_with_year(movie)
 
-            # Enforce Premium Early Access rule only when Premium feature is ON
+            # Enforce 5-free-videos / 50-daily-premium quota when Premium feature is ON
             prem_enabled = _is_premium_enabled(settings)
-            has_premium = is_admin(uid) or (not prem_enabled)
-            if not has_premium and uid:
-                prem_status = await fb.check_premium(str(uid))
-                has_premium = bool(prem_status.get("active"))
-
-            free_delay_days = _get_free_delay_days(settings)
-            created_at_ms = int(movie.get("createdAt") or movie.get("created_at") or 0)
-            now_ms = int(time.time() * 1000)
-            free_delay_ms = free_delay_days * 86400 * 1000
-            is_early_access = prem_enabled and created_at_ms > 0 and free_delay_ms > 0 and (now_ms - created_at_ms) < free_delay_ms
-
-            if prem_enabled and is_early_access and not has_premium:
-                rem_str = format_remaining_duration((created_at_ms + free_delay_ms) - now_ms)
-                base_url = Config.BASE_URL or "our website"
-                return await message.reply_text(
-                    f"<b>VIP Premium Early Access Required</b>\n\n"
-                    f"<b>{html.escape(title_with_year)}</b> ({html.escape(quality)}) abhi nayi upload hai.\n"
-                    f"• <b>Free Members:</b> {free_delay_days} din baad aapko is file ka free access milega (<code>{rem_str}</code> baaki)\n"
-                    f"• <b>Premium Members:</b> Turant instant Watch &amp; Download access\n\n"
-                    f"Ya abhi <b>Premium buy karlo</b>: {html.escape(base_url)}\n"
-                    f"Your Telegram ID: <code>{uid}</code>",
-                    disable_web_page_preview=True,
-                )
+            if prem_enabled and uid and not is_admin(uid):
+                q_res = await fb.consume_video_quota(str(uid), movie_key)
+                if not q_res.get("allowed"):
+                    base_url = Config.BASE_URL or "our website"
+                    if q_res.get("reason") == "premium_daily_limit":
+                        d_used = int(q_res.get("dailyUsed") or 0)
+                        d_limit = int(q_res.get("dailyLimit") or 50)
+                        return await message.reply_text(
+                            f"<b>Daily Premium Limit Complete ({d_used}/{d_limit} files)</b>\n\n"
+                            f"Aaj aapne <b>{d_limit}</b> files watch/download kar li hain.\n"
+                            f"• Kal subah <b>12:00 AM IST</b> pe aapki daily limit dubara <b>{d_limit} files</b> reset ho jayegi.",
+                            disable_web_page_preview=True,
+                        )
+                    f_used = int(q_res.get("freeUsed") or 0)
+                    f_limit = int(q_res.get("freeLimit") or 5)
+                    d_limit = int(q_res.get("dailyLimit") or 50)
+                    return await message.reply_text(
+                        f"<b>Free Video Limit Complete ({f_used}/{f_limit})</b>\n\n"
+                        f"Aapke <b>{f_limit} free videos</b> complete ho gaye hain.\n"
+                        f"• <b>Premium Lene Par:</b> Roz <b>{d_limit} files/day</b> turant Watch &amp; Download access\n"
+                        f"• <b>Automatic Payment:</b> Website pe <b>Go Premium</b> dabakar Cashfree / Razorpay se turant activate karein!\n\n"
+                        f"Website: {html.escape(base_url)}\n"
+                        f"Your Telegram ID: <code>{uid}</code>",
+                        disable_web_page_preview=True,
+                    )
 
             channel_id, msg_id, file_id = _extract_quality_target(movie, quality)
             auto_caption = str(settings.get("autoCaption") or "").strip()
@@ -354,49 +352,35 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
                 "<b>HOT IN HOT</b> — Online &amp; Synced",
                 f"Web Portal: {html.escape(base)}",
                 "",
-                "<b>Admin Commands:</b>",
-                "• <code>/addstorage [channel_id]</code> — Add extra Storage Channel (or type <code>/addstorage</code> directly inside any channel)",
-                "• <code>/removestorage &lt;channel_id&gt;</code> — Remove a runtime Storage Channel",
-                "• <code>/storagelist</code> — List all active Storage Channels",
-                "• <code>/autoadd</code> (or <code>/index</code>) — Bulk index all files from storage channels / any channel link at once",
-                "• <code>/marknew</code> (or <code>/locknew</code>) — Start 2-day VIP Early Access timer from today on indexed files",
-                "• <code>/stopindex</code> — Stop an active bulk channel indexing job",
-                "• <code>/premiumon</code> / <code>/premiumoff</code> / <code>/premiumstatus</code> — Turn VIP Premium paywall ON or OFF",
-                "• <code>/verifyon</code> / <code>/verifyoff</code> / <code>/verifystatus</code> — Toggle 12h verification gate",
-                "• <code>/setfreedays &lt;days&gt;</code> — Set free-member delay on new uploads (default 2)",
-                "• <code>/adultmode &lt;on|off&gt;</code> — Auto-put every new upload &amp; /autoadd file into <b>18+</b>",
-                "• <code>/defaultcat &lt;category|auto&gt;</code> — Lock default category for all new uploads",
-                "• <code>/fixall18</code> — Move ALL existing videos into <b>18+</b> &amp; turn ON 18+ mode",
-                "• <code>/setallcat &lt;category&gt;</code> — Move ALL existing videos into one category",
-                "• <code>/setcat &lt;firebase_movie_key&gt; &lt;category&gt;</code> — Set single movie category",
-                "• <code>/dbstatus</code> / <code>/setmongo &lt;uri&gt;</code> — Check or switch database to MongoDB",
-                "• <code>/migratefirebase [fb_url]</code> — Copy all Firebase data &amp; movies into MongoDB",
-                "• <code>/comments</code> / <code>/delcomment &lt;id|all&gt;</code> — View or delete website comments",
-                "• <code>/setcomment &lt;text&gt;</code> / <code>/clearcomment</code> — Set website comment box notice text",
-                "• <code>/setupi &lt;upi_id&gt;</code> / <code>/setqr &lt;url&gt;</code> — Set Premium UPI ID &amp; QR image",
-                "• <code>/setinsta &lt;url&gt;</code> / <code>/setwhatsapp &lt;num&gt;</code> — Set Instagram &amp; WhatsApp links",
-                "• <code>/settgchannel &lt;url&gt;</code> / <code>/settgadmin &lt;@user&gt;</code> — Set main Telegram channel &amp; support handle",
-                "• <code>/setshortlink &lt;api_url&gt; | &lt;key&gt;</code> / <code>/sethowto &lt;url&gt;</code> — Set shortlink &amp; tutorial video",
-                "• <code>/delete &lt;key_or_name_or_msgid&gt;</code> — Delete a specific file (DB or DB + Channel)",
-                "• <code>/deleteall</code> — Delete ALL indexed files (with confirmation)",
-                "• <code>/giveprem &lt;user_id_or_key&gt; &lt;days&gt;</code> — Grant Premium &amp; notify user",
-                "• <code>/revokeprem &lt;user_id_or_key&gt;</code> — Revoke Premium immediately",
-                "• <code>/checkprem &lt;user_id_or_key&gt;</code> — Check remaining Premium validity",
-                "• <code>/stats</code> — View member profiles, bot users, &amp; recent password/member logins",
-                "• <code>/broadcast &lt;text or reply&gt;</code> — Broadcast to all bot members (with Pin Yes/No)",
-                "• <code>/setpass &lt;new_password&gt;</code> — Lock website &amp; invalidate old sessions",
-                "• <code>/offpass</code> — Disable website password lock",
-                "• <code>/passstatus</code> — Check active website password",
-                "• <code>/setcaption &lt;text&gt;</code> — Enable auto-caption on new uploads",
-                "• <code>/removecaption</code> — Disable auto-caption",
-                "• <code>/stripcaption &lt;firebase_movie_key&gt;</code> — Strip caption from existing movie",
-                "• <code>/setfeedback &lt;channel_id&gt; | &lt;https://t.me/...&gt;</code> — Set 2nd channel (or type <code>/setfeedback</code> directly inside that channel)",
-                "• <code>/setnotify &lt;channel_id&gt;</code> — Set dedicated channel for Premium Approve &amp; Member Requests (or post <code>/setnotify</code> inside channel)",
-                "• <code>/notifystatus</code> — Check active 2nd channel IDs for notifications &amp; feedback",
-                "• <code>/refreshposters</code> (or <code>/syncmetadata</code>) — Sync TMDB IMDb ratings, cast, runtime &amp; posters",
-                "• <code>/addsong &lt;title&gt; | &lt;mp3_url&gt;</code> / <code>/delsong &lt;id|all&gt;</code> — Manage music player tracks",
-                "• <code>/myprem</code> — Check your own Premium status",
-                "• <code>/admins</code> — List configured admin IDs",
+                "<b>Quick Control Center:</b>",
+                "• <code>/settings</code> — View all active Website, Payment &amp; Channel settings",
+                "• <code>/commands</code> — Full copy-paste list of ALL Bot Admin commands",
+                "",
+                "<b>Payments &amp; Premium (5 Free / 50 Daily):</b>",
+                "• <code>/setrazorpay &lt;key_id&gt; | &lt;key_secret&gt;</code> — Set &amp; verify Razorpay auto-checkout (DM only)",
+                "• <code>/razorpaystatus</code> — Check Razorpay LIVE/TEST status &amp; Webhook URL",
+                "• <code>/setcashfree &lt;app_id&gt; | &lt;secret_key&gt;</code> — Set Cashfree PG auto-checkout (DM only)",
+                "• <code>/cashfreestatus</code> — Check Cashfree status &amp; Webhook URL",
+                "• <code>/setupi &lt;upi_id&gt;</code> / <code>/setqr &lt;url&gt;</code> — Set fallback manual UPI ID &amp; QR",
+                "• <code>/premiumon</code> / <code>/premiumoff</code> / <code>/premiumstatus</code> — Toggle VIP Premium paywall",
+                "• <code>/setfreelimit &lt;5&gt;</code> / <code>/setdailylimit &lt;50&gt;</code> — Set free &amp; daily limits",
+                "• <code>/giveprem &lt;id&gt; &lt;days&gt;</code> / <code>/revokeprem &lt;id&gt;</code> / <code>/checkprem &lt;id&gt;</code>",
+                "",
+                "<b>Storage, Indexing &amp; Categories:</b>",
+                "• <code>/addstorage [id]</code> / <code>/removestorage &lt;id&gt;</code> / <code>/storagelist</code>",
+                "• <code>/autoadd</code> / <code>/stopindex</code> / <code>/marknew</code> / <code>/refreshposters</code>",
+                "• <code>/adultmode &lt;on|off&gt;</code> / <code>/defaultcat &lt;cat|auto&gt;</code> / <code>/fixall18</code> / <code>/setallcat &lt;cat&gt;</code> / <code>/setcat &lt;key&gt; &lt;cat&gt;</code>",
+                "• <code>/delete &lt;key|name|msgid&gt;</code> / <code>/deleteall</code>",
+                "",
+                "<b>Site, Channels, Shortlink &amp; Members:</b>",
+                "• <code>/setpass &lt;pass&gt;</code> / <code>/offpass</code> / <code>/passstatus</code>",
+                "• <code>/verifyon</code> / <code>/verifyoff</code> / <code>/verifystatus</code> / <code>/setshortlink &lt;url&gt; | &lt;key&gt;</code> / <code>/sethowto &lt;url&gt;</code>",
+                "• <code>/settgchannel &lt;url&gt;</code> / <code>/settgadmin &lt;@user&gt;</code> / <code>/setinsta &lt;url&gt;</code> / <code>/setwhatsapp &lt;num&gt;</code>",
+                "• <code>/setfeedback &lt;id&gt; | &lt;url&gt;</code> / <code>/setnotify &lt;id&gt;</code> / <code>/notifystatus</code>",
+                "• <code>/setbaseurl &lt;url|clear&gt;</code> / <code>/dbstatus</code> / <code>/setmongo &lt;uri&gt;</code> / <code>/migratefirebase</code>",
+                "• <code>/comments</code> / <code>/delcomment &lt;id|all&gt;</code> / <code>/setcomment &lt;text&gt;</code> / <code>/clearcomment</code>",
+                "• <code>/setcaption &lt;text&gt;</code> / <code>/removecaption</code> / <code>/stripcaption &lt;key&gt;</code>",
+                "• <code>/addsong &lt;title&gt; | &lt;url&gt;</code> / <code>/delsong &lt;id|all&gt;</code> / <code>/stats</code> / <code>/broadcast</code> / <code>/admins</code>",
             ]
         else:
             lines = [
@@ -417,6 +401,10 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         uid = str(message.from_user.id) if message.from_user else ""
         if not uid:
             return await message.reply_text("Unable to detect your Telegram User ID.")
+        settings = await fb.get_settings()
+        free_limit, daily_limit = await fb.get_quota_limits(settings)
+        user_doc = await fb.get_user(uid)
+        q_summary = fb.extract_user_quota_summary(user_doc, free_limit, daily_limit)
         status = await fb.check_premium(uid)
         if status["active"]:
             rem = format_remaining_duration(status["remainingMs"])
@@ -425,19 +413,172 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
                 f"<b>Premium Active</b>\n"
                 f"Your Telegram ID: <code>{uid}</code>\n"
                 f"Plan: {html.escape(str(status['planLabel']))}\n"
+                f"Today's Quota: <code>{q_summary['dailyUsed']} / {q_summary['dailyLimit']} files used</code> (resets 12:00 AM IST)\n"
                 f"Remaining: <code>{rem}</code>\n"
                 f"Expires: <code>{exp_str}</code>"
             )
         else:
+            free_left = max(0, q_summary["freeLimit"] - q_summary["freeUsed"])
             await message.reply_text(
-                f"<b>No Active Premium Plan</b>\n"
-                f"Your Telegram ID: <code>{uid}</code>\n\n"
-                f"Use this ID on the website under <b>Go Premium</b> to unlock instant ad-free 4K Watch &amp; Download!"
+                f"<b>Free Member Plan</b>\n"
+                f"Your Telegram ID: <code>{uid}</code>\n"
+                f"Free Videos Used: <code>{q_summary['freeUsed']} / {q_summary['freeLimit']}</code> ({free_left} remaining)\n\n"
+                f"Upgrade to <b>VIP Premium</b> on the website (instant automatic activation via Cashfree / Razorpay) for <b>{q_summary['dailyLimit']} files/day</b>!"
             )
 
     @app.on_message(filters.command("help"))
     async def cmd_help(client: Client, message: Message) -> None:
         await cmd_start(client, message)
+
+    @app.on_message(filters.command(["commands", "cmds", "allcommands", "cmd", "command"]))
+    async def cmd_commands(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text(
+                "<b>Public Commands:</b>\n"
+                "• <code>/start</code> — Open website link\n"
+                "• <code>/myprem</code> — Check Premium &amp; video quota status\n"
+                "• <code>/help</code> — Show help"
+            )
+        part1 = "\n".join([
+            "<b>📜 ALL BOT COMMANDS (1/2) — Payments, Premium &amp; Site</b>",
+            "",
+            "<b>💳 Razorpay / Cashfree / UPI Auto-Checkout:</b>",
+            "• <code>/setrazorpay rzp_live_xxx | KEY_SECRET</code> — Set &amp; verify Razorpay live (Private DM only)",
+            "• <code>/razorpaystatus</code> — Check Razorpay LIVE/TEST status &amp; Webhook URL",
+            "• <code>/setcashfree APP_ID | SECRET_KEY</code> — Set Cashfree PG v3 (Private DM only)",
+            "• <code>/cashfreestatus</code> — Check Cashfree status &amp; Webhook URL",
+            "• <code>/setupi yourupi@okaxis</code> — Set fallback manual UPI ID (or <code>clear</code>)",
+            "• <code>/setqr https://.../qr.png</code> — Set custom QR image URL (or <code>clear</code>)",
+            "",
+            "<b>👑 VIP Premium &amp; Quotas (5 Free / 50 Daily):</b>",
+            "• <code>/premiumon</code> / <code>/premiumoff</code> / <code>/premiumstatus</code> — Toggle Premium paywall",
+            "• <code>/setfreelimit 5</code> — Set free videos limit per member",
+            "• <code>/setdailylimit 50</code> — Set daily files limit for Premium (IST reset)",
+            "• <code>/giveprem &lt;user_id_or_key&gt; &lt;days&gt;</code> — Grant Premium &amp; notify user",
+            "• <code>/revokeprem &lt;user_id_or_key&gt;</code> — Revoke Premium immediately",
+            "• <code>/checkprem &lt;user_id_or_key&gt;</code> — Check remaining Premium validity",
+            "",
+            "<b>🔐 Verification, Shortlink &amp; Website Lock:</b>",
+            "• <code>/verifyon</code> / <code>/verifyoff</code> / <code>/verifystatus</code> — Toggle 12h shortlink gate",
+            "• <code>/setshortlink https://site/api | API_KEY</code> — Set shortlink API (or <code>clear</code>)",
+            "• <code>/sethowto https://youtu.be/...</code> — Set 'How to Verify' tutorial video (or <code>clear</code>)",
+            "• <code>/setpass &lt;new_password&gt;</code> — Lock website &amp; logout old sessions",
+            "• <code>/offpass</code> / <code>/passstatus</code> — Disable or check website password",
+            "• <code>/settings</code> — View ALL live settings in one dashboard",
+        ])
+        part2 = "\n".join([
+            "<b>📜 ALL BOT COMMANDS (2/2) — Catalog, Channels &amp; Database</b>",
+            "",
+            "<b>📦 Storage Channels &amp; Auto-Indexing:</b>",
+            "• <code>/addstorage [channel_id_or_link]</code> — Add storage channel (or send inside channel)",
+            "• <code>/removestorage &lt;channel_id&gt;</code> — Remove runtime storage channel",
+            "• <code>/storagelist</code> — List all active storage channels",
+            "• <code>/autoadd [all | link | id start end]</code> — Bulk index channel videos + TMDB",
+            "• <code>/stopindex</code> — Stop active bulk indexing job",
+            "• <code>/marknew [count]</code> — Refresh upload date to today",
+            "• <code>/refreshposters</code> — Sync TMDB posters, IMDb rating &amp; cast",
+            "",
+            "<b>🏷️ Categories, 18+ Mode &amp; File Delete:</b>",
+            "• <code>/adultmode on|off</code> — Auto-tag every new video as <b>18+</b>",
+            "• <code>/defaultcat &lt;category|auto&gt;</code> — Lock default upload category",
+            "• <code>/fixall18</code> — Move ALL existing videos into <b>18+</b>",
+            "• <code>/setallcat &lt;category&gt;</code> — Move ALL existing videos to one category",
+            "• <code>/setcat &lt;movie_key&gt; &lt;category&gt;</code> — Change single movie category",
+            "• <code>/delete &lt;key|name|msgid&gt;</code> / <code>/deleteall</code> — Delete file(s) from DB/Channel",
+            "",
+            "<b>📢 Channels, Links, Database &amp; Members:</b>",
+            "• <code>/settgchannel &lt;url|@user&gt;</code> / <code>/settgadmin &lt;@user&gt;</code> — Main TG channel &amp; support",
+            "• <code>/setfeedback &lt;id&gt; | &lt;url&gt;</code> / <code>/setnotify &lt;id&gt;</code> / <code>/notifystatus</code> — 2nd channels",
+            "• <code>/setinsta &lt;url|clear&gt;</code> / <code>/setwhatsapp &lt;number|clear&gt;</code> — Social/WhatsApp links",
+            "• <code>/comments</code> / <code>/delcomment &lt;id|all&gt;</code> / <code>/setcomment &lt;text&gt;</code> / <code>/clearcomment</code>",
+            "• <code>/setcaption &lt;text&gt;</code> / <code>/removecaption</code> / <code>/stripcaption &lt;key&gt;</code>",
+            "• <code>/addsong &lt;title&gt; | &lt;mp3_url&gt;</code> / <code>/delsong &lt;id|all&gt;</code> — Music player",
+            "• <code>/dbstatus</code> / <code>/setmongo &lt;uri&gt;</code> / <code>/migratefirebase</code> / <code>/setbaseurl &lt;url|clear&gt;</code>",
+            "• <code>/stats</code> / <code>/broadcast &lt;text or reply&gt;</code> / <code>/admins</code> / <code>/myprem</code>",
+        ])
+        await message.reply_text(part1, disable_web_page_preview=True)
+        await message.reply_text(part2, disable_web_page_preview=True)
+
+    @app.on_message(filters.command(["settings", "setting", "allsettings", "config"]))
+    async def cmd_settings(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        settings = await fb.get_settings()
+        prem_on = _is_premium_enabled(settings)
+        ver_on = _is_verification_enabled(settings)
+        free_limit, daily_limit = await fb.get_quota_limits(settings)
+        rzp_id, rzp_sec, rzp_wh = await fb.get_razorpay_credentials(settings)
+        cf_id, cf_sec, cf_env = await fb.get_cashfree_credentials(settings)
+        rtdb_pass = str(settings.get("userPassword") or "").strip()
+        if rtdb_pass:
+            pass_state = f"ACTIVE (<code>{html.escape(rtdb_pass)}</code>)"
+        elif "userPassword" in settings and settings.get("userPassword") == "":
+            pass_state = "OFF"
+        elif Config.SITE_ACCESS_PASSWORD:
+            pass_state = "ENV FALLBACK"
+        else:
+            pass_state = "OFF"
+
+        rzp_mask = f"{rzp_id[:10]}...{rzp_id[-4:]}" if len(rzp_id) > 14 else rzp_id
+        cf_mask = f"{cf_id[:8]}...{cf_id[-4:]}" if len(cf_id) > 12 else cf_id
+        rzp_state = f"LIVE ({html.escape(rzp_mask)})" if (rzp_id and rzp_sec) else "Not Set (/setrazorpay)"
+        cf_state = f"{cf_env.upper()} ({html.escape(cf_mask)})" if (cf_id and cf_sec) else "Not Set (/setcashfree)"
+        upi_val = str(settings.get("upiId") or Config.UPI_ID or "").strip() or "Not Set (/setupi)"
+        qr_val = str(settings.get("paymentQrUrl") or settings.get("paymentQrImageUrl") or Config.PAYMENT_QR_IMAGE_URL or "").strip()
+        base_val = str(settings.get("baseUrl") or Config.BASE_URL or "").strip() or "Not Set (/setbaseurl)"
+        short_api = str(settings.get("shortlinkApiUrl") or Config.SHORTLINK_API_URL or "").strip() or "Not Set (/setshortlink)"
+        tg_ch = str(settings.get("telegramChannelUrl") or Config.TELEGRAM_CHANNEL_URL or "").strip() or "Not Set"
+        tg_admin = str(settings.get("adminTelegramUsername") or Config.ADMIN_TELEGRAM_USERNAME or "").strip() or "Not Set"
+        fb_ch = str(settings.get("feedbackChannelId") or Config.FEEDBACK_CHANNEL_ID or "").strip() or "Not Set"
+        notif_ch = str(settings.get("notificationChannelId") or Config.NOTIFICATION_CHANNEL_ID or "").strip() or "Same as Feedback/Owner"
+        def_cat = str(settings.get("defaultCategory") or "").strip() or ("18+ (Adult Mode)" if settings.get("adultModeOnly") else "Auto (TMDB)")
+        storages = await fb.get_storage_channels(settings)
+
+        lines = [
+            "⚙️ <b>HOT IN HOT — Full Live Settings</b>",
+            "",
+            f"• <b>Database:</b> <code>{html.escape(fb.db_mode.upper())}</code>",
+            f"• <b>Base URL:</b> <code>{html.escape(base_val)}</code>",
+            f"• <b>Site Password:</b> {pass_state}",
+            f"• <b>VIP Premium:</b> <b>{'ON' if prem_on else 'OFF'}</b> (Free: <b>{free_limit}</b> | Daily: <b>{daily_limit}/day</b>)",
+            f"• <b>Razorpay:</b> <b>{rzp_state}</b>{' + WH' if rzp_wh else ''}",
+            f"• <b>Cashfree:</b> <b>{cf_state}</b>",
+            f"• <b>Manual UPI:</b> <code>{html.escape(upi_val)}</code> | QR: {'Custom Set' if qr_val else 'Auto UPI QR'}",
+            f"• <b>12h Verify:</b> <b>{'ON' if ver_on else 'OFF'}</b> | Shortlink: <code>{html.escape(short_api[:45])}</code>",
+            f"• <b>Default Category:</b> <b>{html.escape(def_cat)}</b> | Auto-Caption: {'ON' if settings.get('autoCaptionEnabled', True) and settings.get('autoCaption') else 'OFF'}",
+            f"• <b>Storage Channels:</b> <code>{len(storages)}</code> (<code>/storagelist</code>)",
+            f"• <b>Main Channel:</b> {html.escape(tg_ch)} | Support: @{html.escape(tg_admin.lstrip('@'))}",
+            f"• <b>Feedback / Notify:</b> <code>{html.escape(fb_ch)}</code> / <code>{html.escape(notif_ch)}</code>",
+            "",
+            "💡 Full copy-paste command list dekhne ke liye <code>/commands</code> bhejein.",
+        ]
+        await message.reply_text("\n".join(lines), disable_web_page_preview=True)
+
+    @app.on_message(filters.command(["setbaseurl", "baseurl"]))
+    async def cmd_setbaseurl(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            settings = await fb.get_settings()
+            cur = str(settings.get("baseUrl") or Config.BASE_URL or "").strip() or "Not Set"
+            return await message.reply_text(
+                f"🌐 <b>Website Base URL:</b> <code>{html.escape(cur)}</code>\n"
+                "Update: <code>/setbaseurl https://your-app.koyeb.app</code>\n"
+                "Clear: <code>/setbaseurl clear</code>",
+                disable_web_page_preview=True,
+            )
+        raw = parts[1].strip().rstrip("/")
+        if raw.lower() in ("clear", "off", "remove"):
+            ok = await fb.patch("settings", {"baseUrl": "", "baseUrlUpdatedAt": int(time.time() * 1000)})
+            return await message.reply_text("🗑️ Saved Base URL cleared." if ok else "Failed to clear Base URL.")
+        if not raw.startswith(("http://", "https://")):
+            return await message.reply_text("Please enter a valid URL starting with https:// or http://")
+        ok = await fb.patch("settings", {"baseUrl": raw, "baseUrlUpdatedAt": int(time.time() * 1000)})
+        if ok:
+            await message.reply_text(f"✅ Website Base URL updated to:\n<code>{html.escape(raw)}</code>", disable_web_page_preview=True)
+        else:
+            await message.reply_text("Failed to update /settings/baseUrl.")
 
     @app.on_message(filters.command("admins"))
     async def cmd_admins(_client: Client, message: Message) -> None:
@@ -492,7 +633,7 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             )
         await message.reply_text("Website Password Lock: <b>OFF</b>")
 
-    # --- Premium Feature ON/OFF, Shortlink Verification & Free Delay Controls ---
+    # --- Premium Feature ON/OFF, Quotas, Razorpay & Verification Controls ---
     @app.on_message(filters.command(["premiumon", "onpremium", "premon"]))
     async def cmd_premiumon(_client: Client, message: Message) -> None:
         if not is_admin(message.from_user.id if message.from_user else None):
@@ -500,14 +641,15 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         ok = await fb.set_premium_enabled(True)
         if ok:
             settings = await fb.get_settings()
-            delay_days = _get_free_delay_days(settings)
+            free_limit, daily_limit = await fb.get_quota_limits(settings)
             await message.reply_text(
                 "👑 <b>VIP Premium Feature is now ON!</b>\n"
-                f"• Website par <b>Go Premium</b>, Plans, aur {delay_days}-din ka Early Access lock active ho gaya hai.\n"
+                f"• Free members ko <b>{free_limit} free videos</b> milenge; uske baad automatic Cashfree / Razorpay / UPI Premium upgrade dikhega.\n"
+                f"• Premium members ko roz <b>{daily_limit} files/day</b> (12:00 AM IST reset) access milega.\n"
                 "• Off karne ke liye <code>/premiumoff</code> bhejein."
             )
         else:
-            await message.reply_text("Failed to update /settings/premiumEnabled in Firebase.")
+            await message.reply_text("Failed to update /settings/premiumEnabled in database.")
 
     @app.on_message(filters.command(["premiumoff", "offpremium", "premoff"]))
     async def cmd_premiumoff(_client: Client, message: Message) -> None:
@@ -517,12 +659,12 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         if ok:
             await message.reply_text(
                 "🆓 <b>VIP Premium Feature is now OFF!</b>\n"
-                "• Website aur Bot se Premium plans, Go Premium buttons, aur 2-day VIP lock hata diya gaya hai.\n"
+                "• Website aur Bot se Premium plans, Go Premium buttons, aur 5-video limit hata di gayi hai.\n"
                 "• Sabhi visitors ab direct Watch/Download kar sakenge (agar <code>/verifyon</code> ON hai toh sirf 12h verify chalega).\n"
                 "• Wapas ON karne ke liye <code>/premiumon</code> bhejein."
             )
         else:
-            await message.reply_text("Failed to update /settings/premiumEnabled in Firebase.")
+            await message.reply_text("Failed to update /settings/premiumEnabled in database.")
 
     @app.on_message(filters.command(["premiumstatus", "premstatus"]))
     async def cmd_premiumstatus(_client: Client, message: Message) -> None:
@@ -531,11 +673,18 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         settings = await fb.get_settings()
         prem_on = _is_premium_enabled(settings)
         ver_on = _is_verification_enabled(settings)
-        delay_days = _get_free_delay_days(settings)
+        free_limit, daily_limit = await fb.get_quota_limits(settings)
+        cf_app_id, cf_secret, cf_env = await fb.get_cashfree_credentials(settings)
+        cf_state = f"LIVE ({cf_env.upper()})" if (cf_app_id and cf_secret) else "Not Set"
+        rzp_key_id, rzp_secret, _ = await fb.get_razorpay_credentials(settings)
+        rzp_state = "LIVE (Auto Checkout Ready)" if (rzp_key_id and rzp_secret) else "Not Set"
         await message.reply_text(
             f"👑 VIP Premium Feature: <b>{'ON' if prem_on else 'OFF'}</b>\n"
-            f"🔐 12-Hour Verification: <b>{'ON' if ver_on else 'OFF'}</b>\n"
-            f"⏳ Early Access Delay: <b>{delay_days} Days</b>\n\n"
+            f"🎬 Free Video Quota: <b>{free_limit} videos</b>\n"
+            f"⚡ Premium Daily Limit: <b>{daily_limit} files/day</b> (IST reset)\n"
+            f"💳 Cashfree Auto-Checkout: <b>{cf_state}</b>\n"
+            f"💳 Razorpay Auto-Checkout: <b>{rzp_state}</b>\n"
+            f"🔐 12-Hour Verification: <b>{'ON' if ver_on else 'OFF'}</b>\n\n"
             f"Toggle via <code>/premiumon</code> or <code>/premiumoff</code>."
         )
 
@@ -547,10 +696,10 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         if ok:
             await message.reply_text(
                 "12-Hour Shortlink Verification is now <b>ON</b>.\n"
-                "Free members will need 12h verification on older (2+ days) movies; new uploads (&lt;2 days) remain Premium-only."
+                "Free members will pass 12h verification before consuming their free videos; Premium members skip ads."
             )
         else:
-            await message.reply_text("Failed to update /settings/verificationEnabled in Firebase.")
+            await message.reply_text("Failed to update /settings/verificationEnabled in database.")
 
     @app.on_message(filters.command(["verifyoff", "offverify"]))
     async def cmd_verifyoff(_client: Client, message: Message) -> None:
@@ -558,12 +707,14 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
             return await message.reply_text("Unauthorized.")
         ok = await fb.set_verification_enabled(False)
         if ok:
+            settings = await fb.get_settings()
+            free_limit, daily_limit = await fb.get_quota_limits(settings)
             await message.reply_text(
                 "12-Hour Shortlink Verification is now <b>OFF</b>.\n"
-                "Free members can Watch &amp; Download 2+ days old uploads directly; new uploads (&lt;2 days) show Premium Plans."
+                f"Free members get <b>{free_limit} free videos</b> directly, then VIP Premium (<b>{daily_limit} files/day</b>)."
             )
         else:
-            await message.reply_text("Failed to update /settings/verificationEnabled in Firebase.")
+            await message.reply_text("Failed to update /settings/verificationEnabled in database.")
 
     @app.on_message(filters.command("verifystatus"))
     async def cmd_verifystatus(_client: Client, message: Message) -> None:
@@ -572,11 +723,12 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         settings = await fb.get_settings()
         prem_on = _is_premium_enabled(settings)
         enabled = _is_verification_enabled(settings)
-        delay_days = _get_free_delay_days(settings)
+        free_limit, daily_limit = await fb.get_quota_limits(settings)
         await message.reply_text(
             f"👑 VIP Premium Feature: <b>{'ON' if prem_on else 'OFF'}</b>\n"
             f"🔐 12-Hour Shortlink Verification: <b>{'ON' if enabled else 'OFF'}</b>\n"
-            f"⏳ Free Member Delay on New Uploads: <b>{delay_days} Days</b>\n"
+            f"🎬 Free Video Quota: <b>{free_limit} videos</b>\n"
+            f"⚡ Premium Daily Quota: <b>{daily_limit} files/day</b>\n"
             f"♻️ Bot Auto-Delete Timer: <b>{Config.BOT_AUTO_DELETE_MINUTES} Minutes</b>"
         )
 
@@ -584,21 +736,281 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
     async def cmd_setfreedays(_client: Client, message: Message) -> None:
         if not is_admin(message.from_user.id if message.from_user else None):
             return await message.reply_text("Unauthorized.")
+        await fb.set_free_delay_days(0)
+        await message.reply_text(
+            "ℹ️ <b>2-din wala delay lock hata diya gaya hai.</b>\n"
+            "• Ab har free user ko <b>5 free videos</b> milte hain, aur Premium lene par <b>50 files/day</b>.\n"
+            "• Change karne ke liye <code>/setfreelimit &lt;count&gt;</code> ya <code>/setdailylimit &lt;count&gt;</code> use karein."
+        )
+
+    @app.on_message(filters.command(["setfreelimit", "freelimit"]))
+    async def cmd_setfreelimit(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
         parts = (message.text or "").split()
         if len(parts) < 2:
-            return await message.reply_text("Usage: <code>/setfreedays &lt;days&gt;</code> (default: 2)")
+            settings = await fb.get_settings()
+            free_limit, _ = await fb.get_quota_limits(settings)
+            return await message.reply_text(
+                f"🎬 Current Free Video Limit: <b>{free_limit} videos</b>\n"
+                "Usage: <code>/setfreelimit &lt;count&gt;</code> (example: <code>/setfreelimit 5</code>)"
+            )
         try:
-            days = max(0, min(30, int(parts[1])))
+            limit_val = max(0, min(500, int(parts[1])))
         except ValueError:
-            return await message.reply_text("Invalid days value. Example: <code>/setfreedays 4</code>")
-        ok = await fb.set_free_delay_days(days)
+            return await message.reply_text("Invalid number. Example: <code>/setfreelimit 5</code>")
+        ok = await fb.set_free_video_limit(limit_val)
         if ok:
             await message.reply_text(
-                f"Free-member delay updated to <b>{days} Days</b>.\n"
-                f"Files newer than {days} days require VIP Premium."
+                f"✅ Free video quota updated to <b>{limit_val} videos</b> per free member."
             )
         else:
-            await message.reply_text("Failed to update /settings/freeDelayDays.")
+            await message.reply_text("Failed to update /settings/freeVideoLimit.")
+
+    @app.on_message(filters.command(["setdailylimit", "dailylimit", "setpremlimit"]))
+    async def cmd_setdailylimit(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        parts = (message.text or "").split()
+        if len(parts) < 2:
+            settings = await fb.get_settings()
+            _, daily_limit = await fb.get_quota_limits(settings)
+            return await message.reply_text(
+                f"⚡ Current Premium Daily Limit: <b>{daily_limit} files/day</b>\n"
+                "Usage: <code>/setdailylimit &lt;count&gt;</code> (example: <code>/setdailylimit 50</code>)"
+            )
+        try:
+            limit_val = max(1, min(1000, int(parts[1])))
+        except ValueError:
+            return await message.reply_text("Invalid number. Example: <code>/setdailylimit 50</code>")
+        ok = await fb.set_premium_daily_limit(limit_val)
+        if ok:
+            await message.reply_text(
+                f"✅ Premium daily limit updated to <b>{limit_val} files/day</b> (resets 12:00 AM IST)."
+            )
+        else:
+            await message.reply_text("Failed to update /settings/premiumDailyLimit.")
+
+    def _split_gateway_args(raw_text: str) -> list[str]:
+        if "|" in raw_text:
+            return [s.strip() for s in raw_text.split("|") if s.strip()]
+        return [s.strip() for s in raw_text.split() if s.strip()]
+
+    @app.on_message(filters.command(["setrazorpay", "razorpay"]))
+    async def cmd_setrazorpay(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        if message.chat and message.chat.type.name != "PRIVATE":
+            return await message.reply_text("Security: Please run <code>/setrazorpay</code> only in Bot Private DM.")
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            settings = await fb.get_settings()
+            key_id, key_secret, wh_secret = await fb.get_razorpay_credentials(settings)
+            masked_id = f"{key_id[:10]}...{key_id[-4:]}" if len(key_id) > 14 else (key_id or "Not Set")
+            base_url = str(settings.get("baseUrl") or Config.BASE_URL or "https://your-domain").rstrip("/")
+            return await message.reply_text(
+                f"💳 <b>Razorpay Auto-Checkout Setup</b>\n"
+                f"• <b>Status:</b> {'✅ Configured' if (key_id and key_secret) else '⚠️ Not Set'}\n"
+                f"• <b>Key ID:</b> <code>{html.escape(masked_id)}</code>\n"
+                f"• <b>Key Secret:</b> {'✅ Saved' if key_secret else '❌ Missing'}\n"
+                f"• <b>Webhook Secret:</b> {'✅ Saved' if wh_secret else 'Optional'}\n"
+                f"• <b>Webhook URL:</b> <code>{html.escape(base_url)}/api/razorpay/webhook</code>\n\n"
+                "<b>Set karne ke liye Private DM mein bhejein:</b>\n"
+                "<code>/setrazorpay rzp_live_xxxxx | YOUR_KEY_SECRET</code>\n"
+                "(Ya space dekar: <code>/setrazorpay rzp_live_xxxxx YOUR_KEY_SECRET</code>)\n"
+                "Optional webhook secret ke saath:\n"
+                "<code>/setrazorpay rzp_live_xxxxx | YOUR_KEY_SECRET | YOUR_WEBHOOK_SECRET</code>\n"
+                "Clear karne ke liye: <code>/setrazorpay clear</code>",
+                disable_web_page_preview=True,
+            )
+        raw = parts[1].strip()
+        if raw.lower() in ("clear", "off", "remove"):
+            ok = await fb.clear_razorpay_credentials()
+            return await message.reply_text("🗑️ Razorpay credentials cleared." if ok else "Failed to clear Razorpay credentials.")
+
+        segs = _split_gateway_args(raw)
+        if len(segs) < 2:
+            return await message.reply_text(
+                "Usage: <code>/setrazorpay rzp_live_xxxxx | YOUR_KEY_SECRET</code>\n"
+                "(Key ID aur Key Secret dono saath mein bhejein — <code>|</code> ya space se alag karke.)"
+            )
+        key_id = segs[0]
+        key_secret = segs[1]
+        wh_secret = segs[2] if len(segs) > 2 else ""
+        if not key_id.startswith("rzp_") or len(key_secret) < 8:
+            return await message.reply_text(
+                "Invalid Razorpay credentials. Key ID must start with <code>rzp_live_</code> or <code>rzp_test_</code> aur Key Secret 8+ chars ka hona chahiye."
+            )
+        try:
+            await message.delete()
+        except Exception:
+            pass
+
+        # Live-verify Razorpay API keys before activating
+        verify_note = ""
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+                async with session.get(
+                    "https://api.razorpay.com/v1/orders?count=1",
+                    auth=aiohttp.BasicAuth(key_id, key_secret),
+                ) as resp:
+                    if resp.status == 401:
+                        return await message.reply_text(
+                            "❌ <b>Razorpay Key ID ya Key Secret galat hai (401 Unauthorized)!</b>\n"
+                            "• Message security ke liye delete kar diya gaya hai.\n"
+                            "• Razorpay Dashboard → Account &amp; Settings → API Keys se valid Key ID aur Key Secret copy karke dubara <code>/setrazorpay</code> bhejein."
+                        )
+                    if resp.status == 200:
+                        verify_note = " (Live API Verified ✅)"
+        except Exception:
+            verify_note = " (Saved)"
+
+        ok = await fb.set_razorpay_credentials(key_id, key_secret, wh_secret)
+        if ok:
+            mode_lbl = "LIVE" if key_id.startswith("rzp_live_") else "TEST"
+            masked = f"{key_id[:10]}...{key_id[-4:]}" if len(key_id) > 14 else key_id
+            settings = await fb.get_settings()
+            base_url = str(settings.get("baseUrl") or Config.BASE_URL or "https://your-domain").rstrip("/")
+            await message.reply_text(
+                f"✅ <b>Razorpay {mode_lbl} Auto-Checkout Activated!{verify_note}</b>\n"
+                f"• <b>Key ID:</b> <code>{html.escape(masked)}</code>\n"
+                f"• <b>Security:</b> Secret message auto-deleted &amp; Key Secret server-side save ho gaya.\n"
+                f"• Ab website pe <b>Go Premium</b> dabane par Razorpay Checkout open hoga aur payment hote hi Premium <b>automatically active</b> ho jayega!\n\n"
+                f"Optional Webhook URL (Razorpay Dashboard -> Webhooks): <code>{html.escape(base_url)}/api/razorpay/webhook</code>",
+                disable_web_page_preview=True,
+            )
+        else:
+            await message.reply_text("Failed to save Razorpay credentials.")
+
+    @app.on_message(filters.command("razorpaystatus"))
+    async def cmd_razorpaystatus(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        settings = await fb.get_settings()
+        key_id, key_secret, wh_secret = await fb.get_razorpay_credentials(settings)
+        if key_id and key_secret:
+            mode_lbl = "LIVE" if key_id.startswith("rzp_live_") else "TEST"
+            masked = f"{key_id[:10]}...{key_id[-4:]}" if len(key_id) > 14 else key_id
+            base_url = str(settings.get("baseUrl") or Config.BASE_URL or "https://your-domain").rstrip("/")
+            live_check = "Checking..."
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+                    async with session.get(
+                        "https://api.razorpay.com/v1/orders?count=1",
+                        auth=aiohttp.BasicAuth(key_id, key_secret),
+                    ) as resp:
+                        if resp.status == 200:
+                            live_check = "✅ Verified with Razorpay API"
+                        elif resp.status == 401:
+                            live_check = "❌ Invalid Keys (401 Unauthorized — update /setrazorpay)"
+                        else:
+                            live_check = f"⚠️ Razorpay HTTP {resp.status}"
+            except Exception:
+                live_check = "⚠️ Could not reach api.razorpay.com"
+            await message.reply_text(
+                f"💳 <b>Razorpay Status: {mode_lbl} (ACTIVE)</b>\n"
+                f"• <b>Key ID:</b> <code>{html.escape(masked)}</code>\n"
+                f"• <b>API Auth Check:</b> {html.escape(live_check)}\n"
+                f"• <b>Webhook Secret:</b> {'✅ Configured' if wh_secret else 'Not Set (signature verify active)'}\n"
+                f"• <b>Webhook URL:</b> <code>{html.escape(base_url)}/api/razorpay/webhook</code>",
+                disable_web_page_preview=True,
+            )
+        else:
+            await message.reply_text(
+                "⚠️ <b>Razorpay Not Configured</b>\n"
+                "Bot Private DM mein bhejein: <code>/setrazorpay rzp_live_xxx | YOUR_KEY_SECRET</code>\n"
+                "Ya Koyeb Env Vars mein <code>RAZORPAY_KEY_ID</code> aur <code>RAZORPAY_KEY_SECRET</code> add karein."
+            )
+
+    @app.on_message(filters.command(["setcashfree", "cashfree"]))
+    async def cmd_setcashfree(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        if message.chat and message.chat.type.name != "PRIVATE":
+            return await message.reply_text("Security: Please run <code>/setcashfree</code> only in Bot Private DM.")
+        parts = (message.text or "").split(maxsplit=1)
+        settings = await fb.get_settings()
+        base_url = str(settings.get("baseUrl") or Config.BASE_URL or "https://your-domain").rstrip("/")
+        if len(parts) < 2 or not parts[1].strip():
+            app_id, secret_key, env_mode = await fb.get_cashfree_credentials(settings)
+            masked_id = f"{app_id[:8]}...{app_id[-4:]}" if len(app_id) > 12 else (app_id or "Not Set")
+            return await message.reply_text(
+                f"💳 <b>Cashfree Payments Auto-Checkout Setup</b>\n"
+                f"• <b>Status:</b> {'✅ Configured' if (app_id and secret_key) else '⚠️ Not Set'}\n"
+                f"• <b>Environment:</b> <code>{html.escape(env_mode.upper())}</code>\n"
+                f"• <b>App ID:</b> <code>{html.escape(masked_id)}</code>\n"
+                f"• <b>Secret Key:</b> {'✅ Saved' if secret_key else '❌ Missing'}\n"
+                f"• <b>Webhook URL:</b> <code>{html.escape(base_url)}/api/cashfree/webhook</code>\n\n"
+                "<b>Set karne ke liye Private DM mein bhejein:</b>\n"
+                "<code>/setcashfree YOUR_APP_ID | YOUR_SECRET_KEY</code>\n"
+                "Test/Sandbox mode ke liye:\n"
+                "<code>/setcashfree YOUR_APP_ID | YOUR_SECRET_KEY | sandbox</code>\n"
+                "Clear karne ke liye: <code>/setcashfree clear</code>",
+                disable_web_page_preview=True,
+            )
+        raw = parts[1].strip()
+        if raw.lower() in ("clear", "off", "remove"):
+            ok = await fb.clear_cashfree_credentials()
+            return await message.reply_text(
+                "🗑️ Cashfree credentials cleared." if ok else "Failed to clear Cashfree credentials."
+            )
+        segs = _split_gateway_args(raw)
+        if len(segs) < 2:
+            return await message.reply_text(
+                "Usage: <code>/setcashfree YOUR_APP_ID | YOUR_SECRET_KEY</code>\n"
+                "(App ID aur Secret Key dono saath mein bhejein — <code>|</code> ya space se alag karke.)"
+            )
+        app_id = segs[0]
+        secret_key = segs[1]
+        env_arg = segs[2].lower() if len(segs) > 2 else ""
+        if len(app_id) < 6 or len(secret_key) < 10:
+            return await message.reply_text(
+                "Invalid Cashfree credentials. Cashfree Merchant Dashboard -> Payment Gateway -> Developers -> API Keys se App ID aur Secret Key copy karein."
+            )
+        env_mode = "sandbox" if env_arg in ("sandbox", "test") else ("production" if env_arg in ("prod", "production", "live") else "")
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        ok = await fb.set_cashfree_credentials(app_id, secret_key, env_mode)
+        if ok:
+            _, _, active_env = await fb.get_cashfree_credentials()
+            mode_lbl = "SANDBOX (TEST)" if active_env == "sandbox" else "PRODUCTION (LIVE)"
+            masked = f"{app_id[:8]}...{app_id[-4:]}" if len(app_id) > 12 else app_id
+            await message.reply_text(
+                f"✅ <b>Cashfree {mode_lbl} Auto-Checkout Activated!</b>\n"
+                f"• <b>App ID:</b> <code>{html.escape(masked)}</code>\n"
+                f"• <b>Security:</b> Secret message auto-deleted &amp; Secret Key server-side save ho gaya.\n"
+                f"• Ab website pe <b>Go Premium</b> dabane par Cashfree Checkout open hoga aur payment hote hi Premium <b>automatically active</b> ho jayega!\n\n"
+                f"Webhook URL (Cashfree Dashboard -> Developers -> Webhooks): <code>{html.escape(base_url)}/api/cashfree/webhook</code>",
+                disable_web_page_preview=True,
+            )
+        else:
+            await message.reply_text("Failed to save Cashfree credentials.")
+
+    @app.on_message(filters.command("cashfreestatus"))
+    async def cmd_cashfreestatus(_client: Client, message: Message) -> None:
+        if not is_admin(message.from_user.id if message.from_user else None):
+            return await message.reply_text("Unauthorized.")
+        settings = await fb.get_settings()
+        app_id, secret_key, env_mode = await fb.get_cashfree_credentials(settings)
+        base_url = str(settings.get("baseUrl") or Config.BASE_URL or "https://your-domain").rstrip("/")
+        if app_id and secret_key:
+            mode_lbl = "SANDBOX (TEST)" if env_mode == "sandbox" else "PRODUCTION (LIVE)"
+            masked = f"{app_id[:8]}...{app_id[-4:]}" if len(app_id) > 12 else app_id
+            await message.reply_text(
+                f"💳 <b>Cashfree Status: {mode_lbl} (ACTIVE)</b>\n"
+                f"• <b>App ID:</b> <code>{html.escape(masked)}</code>\n"
+                f"• <b>Secret Key:</b> ✅ Configured (hidden)\n"
+                f"• <b>Webhook URL:</b> <code>{html.escape(base_url)}/api/cashfree/webhook</code>",
+                disable_web_page_preview=True,
+            )
+        else:
+            await message.reply_text(
+                "⚠️ <b>Cashfree Not Configured</b>\n"
+                "Bot Private DM mein bhejein: <code>/setcashfree YOUR_APP_ID | YOUR_SECRET_KEY</code>\n"
+                "Ya Koyeb Env Vars mein <code>CASHFREE_APP_ID</code>, <code>CASHFREE_SECRET_KEY</code>, aur <code>CASHFREE_ENV=production</code> add karein."
+            )
 
     @app.on_message(filters.command("setcat"))
     async def cmd_setcat(_client: Client, message: Message) -> None:
@@ -2757,17 +3169,14 @@ def register_handlers(app: Client, fb: FirebaseClient) -> None:
         if len(parts) >= 2 and parts[1].isdigit():
             limit = max(1, int(parts[1]))
 
-        status_msg = await message.reply_text("Updating files to start 2-day VIP Early Access from today...")
-        settings = await fb.get_settings()
-        delay_days = _get_free_delay_days(settings)
+        status_msg = await message.reply_text("Updating upload timestamps to today on indexed files...")
         updated = await fb.mark_all_as_new(limit=limit)
         if updated == 0:
-            return await status_msg.edit_text("No indexed movies found in Firebase <code>/movies</code>.")
+            return await status_msg.edit_text("No indexed movies found in catalog.")
         scope = f"latest <b>{updated}</b>" if limit > 0 else f"all <b>{updated}</b>"
         await status_msg.edit_text(
             f"✅ Updated {scope} files as <b>Newly Added Today</b>!\n\n"
-            f"• Free members ko ab in sabhi files par <b>{delay_days} din baad</b> access milega.\n"
-            f"• Agar koi Watch/Download ya Telegram Download par click karega to sidha <b>Premium Plan popup</b> khulega."
+            "• Sabhi updated videos ab Latest Uploads order mein top par dikhengi."
         )
 
     @app.on_message(filters.command("stopindex"))

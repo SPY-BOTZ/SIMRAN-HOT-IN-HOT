@@ -6,12 +6,19 @@ Handles /movies, /categories, /settings (passwords, autoCaption, userSongs),
 
 import asyncio
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 from urllib.parse import urlencode
 import aiohttp
 
 from .config import Config
 from .mongo_client import MOTOR_AVAILABLE, MongoStore, mask_mongo_uri
+
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def ist_today_str() -> str:
+    return datetime.now(IST_TZ).strftime("%Y-%m-%d")
 
 
 class FirebaseClient:
@@ -450,6 +457,133 @@ class FirebaseClient:
             },
         )
 
+    async def set_free_video_limit(self, limit: int) -> bool:
+        safe_limit = max(0, min(500, int(limit)))
+        return await self.patch(
+            "settings",
+            {
+                "freeVideoLimit": safe_limit,
+                "freeVideoLimitUpdatedAt": int(time.time() * 1000),
+            },
+        )
+
+    async def set_premium_daily_limit(self, limit: int) -> bool:
+        safe_limit = max(1, min(1000, int(limit)))
+        return await self.patch(
+            "settings",
+            {
+                "premiumDailyLimit": safe_limit,
+                "premiumDailyLimitUpdatedAt": int(time.time() * 1000),
+            },
+        )
+
+    async def get_quota_limits(self, settings: Optional[dict[str, Any]] = None) -> tuple[int, int]:
+        if settings is None:
+            settings = await self.get_settings()
+        raw_free = settings.get("freeVideoLimit")
+        raw_daily = settings.get("premiumDailyLimit")
+        try:
+            free_limit = max(0, int(raw_free)) if raw_free is not None and raw_free != "" else Config.FREE_VIDEO_LIMIT
+        except (TypeError, ValueError):
+            free_limit = Config.FREE_VIDEO_LIMIT
+        try:
+            daily_limit = max(1, int(raw_daily)) if raw_daily is not None and raw_daily != "" else Config.PREMIUM_DAILY_LIMIT
+        except (TypeError, ValueError):
+            daily_limit = Config.PREMIUM_DAILY_LIMIT
+        return free_limit, daily_limit
+
+    async def get_razorpay_credentials(self, settings: Optional[dict[str, Any]] = None) -> tuple[str, str, str]:
+        if settings is None:
+            settings = await self.get_settings()
+        priv = await self.get("private_settings/razorpay")
+        priv_dict = priv if isinstance(priv, dict) else {}
+        key_id = str(settings.get("razorpayKeyId") or Config.RAZORPAY_KEY_ID or "").strip()
+        key_secret = str(priv_dict.get("keySecret") or Config.RAZORPAY_KEY_SECRET or "").strip()
+        webhook_secret = str(priv_dict.get("webhookSecret") or Config.RAZORPAY_WEBHOOK_SECRET or "").strip()
+        return key_id, key_secret, webhook_secret
+
+    async def set_razorpay_credentials(self, key_id: str, key_secret: str, webhook_secret: str = "") -> bool:
+        now_ms = int(time.time() * 1000)
+        ok_pub = await self.patch(
+            "settings",
+            {
+                "razorpayKeyId": key_id.strip(),
+                "razorpayUpdatedAt": now_ms,
+            },
+        )
+        priv_payload: dict[str, Any] = {
+            "keySecret": key_secret.strip(),
+            "updatedAt": now_ms,
+        }
+        if webhook_secret.strip():
+            priv_payload["webhookSecret"] = webhook_secret.strip()
+        ok_priv = await self.patch("private_settings/razorpay", priv_payload)
+        return ok_pub and ok_priv
+
+    async def clear_razorpay_credentials(self) -> bool:
+        now_ms = int(time.time() * 1000)
+        ok_pub = await self.patch(
+            "settings",
+            {
+                "razorpayKeyId": "",
+                "razorpayUpdatedAt": now_ms,
+            },
+        )
+        ok_priv = await self.delete("private_settings/razorpay")
+        return ok_pub and ok_priv
+
+    async def get_cashfree_credentials(self, settings: Optional[dict[str, Any]] = None) -> tuple[str, str, str]:
+        if settings is None:
+            settings = await self.get_settings()
+        priv = await self.get("private_settings/cashfree")
+        priv_dict = priv if isinstance(priv, dict) else {}
+        app_id = str(settings.get("cashfreeAppId") or Config.CASHFREE_APP_ID or "").strip()
+        secret_key = str(priv_dict.get("secretKey") or Config.CASHFREE_SECRET_KEY or "").strip()
+        raw_env = str(settings.get("cashfreeEnv") or Config.CASHFREE_ENV or "").strip().lower()
+        if raw_env not in ("production", "sandbox"):
+            if secret_key.startswith("cfsk_ma_test_") or app_id.upper().startswith("TEST"):
+                raw_env = "sandbox"
+            else:
+                raw_env = "production"
+        return app_id, secret_key, raw_env
+
+    async def set_cashfree_credentials(self, app_id: str, secret_key: str, env_mode: str = "") -> bool:
+        now_ms = int(time.time() * 1000)
+        clean_id = app_id.strip()
+        clean_secret = secret_key.strip()
+        resolved_env = env_mode.strip().lower()
+        if resolved_env not in ("production", "sandbox"):
+            resolved_env = "sandbox" if (clean_secret.startswith("cfsk_ma_test_") or clean_id.upper().startswith("TEST")) else "production"
+        ok_pub = await self.patch(
+            "settings",
+            {
+                "cashfreeAppId": clean_id,
+                "cashfreeEnv": resolved_env,
+                "cashfreeUpdatedAt": now_ms,
+            },
+        )
+        ok_priv = await self.patch(
+            "private_settings/cashfree",
+            {
+                "secretKey": clean_secret,
+                "updatedAt": now_ms,
+            },
+        )
+        return ok_pub and ok_priv
+
+    async def clear_cashfree_credentials(self) -> bool:
+        now_ms = int(time.time() * 1000)
+        ok_pub = await self.patch(
+            "settings",
+            {
+                "cashfreeAppId": "",
+                "cashfreeEnv": "",
+                "cashfreeUpdatedAt": now_ms,
+            },
+        )
+        ok_priv = await self.delete("private_settings/cashfree")
+        return ok_pub and ok_priv
+
     @staticmethod
     def normalize_category_name(category: str) -> str:
         clean = str(category or "").strip()
@@ -582,7 +716,13 @@ class FirebaseClient:
     async def save_premium_request(self, request_id: str, payload: dict[str, Any]) -> bool:
         return await self.put(f"premium_requests/{request_id}", payload)
 
-    async def approve_premium(self, user_key: str, days: int, request_id: str = "") -> int:
+    async def approve_premium(
+        self,
+        user_key: str,
+        days: int,
+        request_id: str = "",
+        plan_label: str = "",
+    ) -> int:
         now_ms = int(time.time() * 1000)
         existing_prem = await self.get(f"premium_users/{user_key}") or {}
         existing_user = await self.get(f"users/{user_key}") or {}
@@ -592,7 +732,7 @@ class FirebaseClient:
         )
         base_ms = current_exp if current_exp > now_ms else now_ms
         new_exp = base_ms + (days * 86400 * 1000)
-        plan_label = f"{days} Days Premium"
+        resolved_label = plan_label.strip() or f"{days} Days Premium"
 
         # Save in /premium_users/{id} as specified
         await self.put(
@@ -601,7 +741,7 @@ class FirebaseClient:
                 "userKey": user_key,
                 "active": True,
                 "days": days,
-                "planLabel": plan_label,
+                "planLabel": resolved_label,
                 "grantedAt": now_ms,
                 "expiresAt": new_exp,
             },
@@ -612,7 +752,7 @@ class FirebaseClient:
             {
                 "userKey": user_key,
                 "isPremium": True,
-                "premiumPlan": plan_label,
+                "premiumPlan": resolved_label,
                 "premiumExpiresAt": new_exp,
                 "updatedAt": now_ms,
             },
@@ -623,6 +763,148 @@ class FirebaseClient:
                 {"status": "approved", "approvedAt": now_ms},
             )
         return new_exp
+
+    async def save_razorpay_order(self, order_id: str, payload: dict[str, Any]) -> bool:
+        return await self.put(f"razorpay_orders/{order_id}", payload)
+
+    async def get_razorpay_order(self, order_id: str) -> Optional[dict[str, Any]]:
+        data = await self.get(f"razorpay_orders/{order_id}")
+        return data if isinstance(data, dict) else None
+
+    async def update_razorpay_order(self, order_id: str, patch_data: dict[str, Any]) -> bool:
+        return await self.patch(f"razorpay_orders/{order_id}", patch_data)
+
+    async def save_cashfree_order(self, order_id: str, payload: dict[str, Any]) -> bool:
+        return await self.put(f"cashfree_orders/{order_id}", payload)
+
+    async def get_cashfree_order(self, order_id: str) -> Optional[dict[str, Any]]:
+        data = await self.get(f"cashfree_orders/{order_id}")
+        return data if isinstance(data, dict) else None
+
+    async def update_cashfree_order(self, order_id: str, patch_data: dict[str, Any]) -> bool:
+        return await self.patch(f"cashfree_orders/{order_id}", patch_data)
+
+    @staticmethod
+    def extract_user_quota_summary(
+        user: dict[str, Any],
+        free_limit: int,
+        daily_limit: int,
+    ) -> dict[str, Any]:
+        today = ist_today_str()
+        raw_free = user.get("freeVideoIds") if isinstance(user.get("freeVideoIds"), list) else []
+        free_ids = [str(x).strip() for x in raw_free if str(x).strip()]
+        raw_daily = user.get("dailyVideoIds") if isinstance(user.get("dailyVideoIds"), list) else []
+        daily_date = str(user.get("dailyDate") or "").strip()
+        daily_ids = [str(x).strip() for x in raw_daily if str(x).strip()] if daily_date == today else []
+        return {
+            "freeUsed": len(free_ids),
+            "freeLimit": free_limit,
+            "dailyUsed": len(daily_ids),
+            "dailyLimit": daily_limit,
+            "dailyDate": today,
+            "freeVideoIds": free_ids,
+            "dailyVideoIds": daily_ids,
+        }
+
+    async def consume_video_quota(self, user_key: str, movie_id: str) -> dict[str, Any]:
+        clean_id = str(movie_id or "").strip() or "unknown"
+        settings = await self.get_settings()
+        free_limit, daily_limit = await self.get_quota_limits(settings)
+        prem_status = await self.check_premium(user_key)
+        is_premium = bool(prem_status["active"])
+        user = await self.get_user(user_key)
+        summary = self.extract_user_quota_summary(user, free_limit, daily_limit)
+        now_ms = int(time.time() * 1000)
+
+        if is_premium:
+            daily_ids = list(summary["dailyVideoIds"])
+            if clean_id in daily_ids:
+                return {
+                    "allowed": True,
+                    "alreadyCounted": True,
+                    "isPremium": True,
+                    "freeUsed": summary["freeUsed"],
+                    "freeLimit": free_limit,
+                    "dailyUsed": len(daily_ids),
+                    "dailyLimit": daily_limit,
+                    "dailyDate": summary["dailyDate"],
+                }
+            if len(daily_ids) >= daily_limit:
+                return {
+                    "allowed": False,
+                    "reason": "premium_daily_limit",
+                    "isPremium": True,
+                    "freeUsed": summary["freeUsed"],
+                    "freeLimit": free_limit,
+                    "dailyUsed": len(daily_ids),
+                    "dailyLimit": daily_limit,
+                    "dailyDate": summary["dailyDate"],
+                    "message": f"Aaj ki Premium limit ({daily_limit}/{daily_limit} files) poori ho gayi hai! Kal subah 12:00 AM IST pe dubara {daily_limit} files reset hongi.",
+                }
+            daily_ids.append(clean_id)
+            await self.patch_user(
+                user_key,
+                {
+                    "userKey": user_key,
+                    "dailyDate": summary["dailyDate"],
+                    "dailyVideoIds": daily_ids[-1000:],
+                    "updatedAt": now_ms,
+                },
+            )
+            return {
+                "allowed": True,
+                "alreadyCounted": False,
+                "isPremium": True,
+                "freeUsed": summary["freeUsed"],
+                "freeLimit": free_limit,
+                "dailyUsed": len(daily_ids),
+                "dailyLimit": daily_limit,
+                "dailyDate": summary["dailyDate"],
+            }
+
+        free_ids = list(summary["freeVideoIds"])
+        if clean_id in free_ids:
+            return {
+                "allowed": True,
+                "alreadyCounted": True,
+                "isPremium": False,
+                "freeUsed": len(free_ids),
+                "freeLimit": free_limit,
+                "dailyUsed": summary["dailyUsed"],
+                "dailyLimit": daily_limit,
+                "dailyDate": summary["dailyDate"],
+            }
+        if len(free_ids) >= free_limit:
+            return {
+                "allowed": False,
+                "reason": "free_limit_reached",
+                "isPremium": False,
+                "freeUsed": len(free_ids),
+                "freeLimit": free_limit,
+                "dailyUsed": summary["dailyUsed"],
+                "dailyLimit": daily_limit,
+                "dailyDate": summary["dailyDate"],
+                "message": f"Aapke {free_limit} free videos complete ho gaye hain! Aage videos aur roz {daily_limit} files paane ke liye Premium buy karein.",
+            }
+        free_ids.append(clean_id)
+        await self.patch_user(
+            user_key,
+            {
+                "userKey": user_key,
+                "freeVideoIds": free_ids[-500:],
+                "updatedAt": now_ms,
+            },
+        )
+        return {
+            "allowed": True,
+            "alreadyCounted": False,
+            "isPremium": False,
+            "freeUsed": len(free_ids),
+            "freeLimit": free_limit,
+            "dailyUsed": summary["dailyUsed"],
+            "dailyLimit": daily_limit,
+            "dailyDate": summary["dailyDate"],
+        }
 
     async def reject_premium(self, request_id: str) -> bool:
         now_ms = int(time.time() * 1000)

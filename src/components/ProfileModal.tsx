@@ -126,19 +126,27 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                       Expires in {formatCountdown(user.premiumExpiresAt, now)}
                     </p>
                   )}
+                  <p className="mt-1 font-mono text-[11px] text-zinc-300">
+                    Today: {user?.dailyUsed ?? 0} / {user?.dailyLimit ?? 50} files used
+                  </p>
                 </div>
               ) : (
-                <div className="mt-1.5 flex items-center justify-between gap-2">
-                  <span className="text-xs text-zinc-400">
-                    {wasExpired ? 'Expired — Renew or Verify' : 'Not active'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onOpenPremium}
-                    className="text-xs font-semibold text-amber-400 hover:text-amber-300"
-                  >
-                    {wasExpired ? 'Renew' : 'Upgrade'}
-                  </button>
+                <div className="mt-1.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-zinc-400">
+                      {wasExpired ? 'Expired — Renew Plan' : 'Free Member'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenPremium}
+                      className="text-xs font-semibold text-amber-400 hover:text-amber-300"
+                    >
+                      {wasExpired ? 'Renew' : 'Buy Premium'}
+                    </button>
+                  </div>
+                  <p className="font-mono text-[11px] text-zinc-300">
+                    Free Videos: {user?.freeUsed ?? 0} / {user?.freeLimit ?? 5} used
+                  </p>
                 </div>
               )}
             </div>
@@ -147,21 +155,31 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           <div className="rounded-xl border border-white/10 bg-black/40 p-4">
             <div className="flex items-center gap-2 text-xs font-semibold text-rose-400">
               <Clock className="h-4 w-4" />
-              <span>12-Hour Verification</span>
+              <span>Daily / Free Quota &amp; Verification</span>
             </div>
-            {isVerifiedActive && verification ? (
+            {isPremiumActive ? (
+              <div className="mt-1.5">
+                <p className="text-sm font-bold text-white inline-flex items-center gap-1.5">
+                  <ShieldCheck className="h-4 w-4 text-amber-400" />
+                  50 Files / Day Unlocked
+                </p>
+                <p className="mt-0.5 font-mono text-xs text-zinc-300">
+                  {Math.max(0, (user?.dailyLimit ?? 50) - (user?.dailyUsed ?? 0))} files remaining today
+                </p>
+              </div>
+            ) : isVerifiedActive && verification ? (
               <div className="mt-1.5">
                 <p className="text-sm font-bold text-white inline-flex items-center gap-1.5">
                   <ShieldCheck className="h-4 w-4 text-rose-400" />
-                  Verified Access
+                  12h Shortlink Verified
                 </p>
                 <p className="mt-0.5 font-mono text-xs text-zinc-300">
-                  {formatCountdown(verification.expiresAt, now)} left
+                  {formatCountdown(verification.expiresAt, now)} left · {Math.max(0, (user?.freeLimit ?? 5) - (user?.freeUsed ?? 0))}/{user?.freeLimit ?? 5} free videos left
                 </p>
               </div>
             ) : (
               <p className="mt-1.5 text-xs text-zinc-400">
-                Verify once for 12h free access
+                {Math.max(0, (user?.freeLimit ?? 5) - (user?.freeUsed ?? 0))} of {user?.freeLimit ?? 5} free videos left · Buy Premium for 50 files/day
               </p>
             )}
           </div>

@@ -16,9 +16,6 @@ interface MovieDetailModalProps {
   liked: boolean;
   isPremium?: boolean;
   premiumEnabled?: boolean;
-  isEarlyAccess?: boolean;
-  freeUnlockLabel?: string;
-  freeDelayDays?: number;
   onOpenPremium?: () => void;
   onToggleLike: (movieId: string) => void;
   onShare?: (movie: MovieItem, quality: QualityKey) => Promise<boolean> | boolean | void;
@@ -34,9 +31,6 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   liked,
   isPremium = false,
   premiumEnabled = true,
-  isEarlyAccess = false,
-  freeUnlockLabel = '',
-  freeDelayDays = 2,
   onOpenPremium,
   onToggleLike,
   onShare,
@@ -283,28 +277,6 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 
           {/* Stacked Quality-Specific Watch / Download / Telegram Bot Links */}
           <div className="mt-6 border-t border-white/10 pt-5">
-            {premiumEnabled && !isPremium && isEarlyAccess && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-200">
-                <div className="flex items-start gap-2.5 flex-1">
-                  <Crown className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
-                  <span>
-                    <strong>VIP Early Access:</strong> {freeDelayDays} din baad aapko is file ka free access milega (<strong>{freeUnlockLabel} baaki</strong>) — ya abhi <strong>Premium buy karlo</strong> turant Watch &amp; Download karne ke liye!
-                  </span>
-                </div>
-                {onOpenPremium && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenPremium();
-                    }}
-                    className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Premium Buy Karlo
-                  </button>
-                )}
-              </div>
-            )}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <h3 className="font-display text-sm sm:text-base font-bold text-white">
                 WATCH &amp; DOWNLOAD LINKS ({qualities.length}) :-
@@ -391,12 +363,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
               {isPremium ? (
                 <span className="inline-flex items-center gap-1.5 font-semibold text-amber-400">
                   <Crown className="h-4 w-4" />
-                  VIP Premium Active — Zero Ads &amp; Priority High-Speed Servers
+                  VIP Premium Active — 50 Files/Day &amp; Priority High-Speed Servers
                 </span>
               ) : (
                 <>
                   <span className="text-zinc-400">
-                    Want instant ad-free 4K streaming &amp; direct downloads without shortlinks?
+                    5 free videos included · Buy VIP Premium via Razorpay for 50 files/day &amp; instant access!
                   </span>
                   {onOpenPremium && (
                     <button

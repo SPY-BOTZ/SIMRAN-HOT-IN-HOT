@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Crown, Heart, Play, Star } from 'lucide-react';
+import { Heart, Play, Star } from 'lucide-react';
 import { resolveMediaUrl } from '../lib/api';
 import { pickFallbackPoster } from '../lib/firebase';
 import { MovieItem } from '../types/movie';
@@ -7,11 +7,6 @@ import { MovieItem } from '../types/movie';
 interface MovieCardProps {
   movie: MovieItem;
   liked: boolean;
-  isPremium?: boolean;
-  premiumEnabled?: boolean;
-  isEarlyAccess?: boolean;
-  freeUnlockLabel?: string;
-  freeDelayDays?: number;
   onToggleLike: (movieId: string) => void;
   onSelect: (movie: MovieItem) => void;
 }
@@ -19,11 +14,6 @@ interface MovieCardProps {
 export const MovieCard: React.FC<MovieCardProps> = ({
   movie,
   liked,
-  isPremium = false,
-  premiumEnabled = true,
-  isEarlyAccess = false,
-  freeUnlockLabel = '',
-  freeDelayDays = 2,
   onToggleLike,
   onSelect,
 }) => {
@@ -65,14 +55,6 @@ export const MovieCard: React.FC<MovieCardProps> = ({
           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent opacity-85 group-hover:opacity-95 transition-opacity" />
-
-        {/* VIP Early Access badge on <2 day uploads for free visitors */}
-        {premiumEnabled && !isPremium && isEarlyAccess && (
-          <div className="absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-black/80 px-2 py-0.5 text-[10px] font-semibold text-amber-300 backdrop-blur-md">
-            <Crown className="h-3 w-3 text-amber-400" />
-            <span>{freeUnlockLabel ? `VIP · ${freeUnlockLabel}` : 'VIP Early'}</span>
-          </div>
-        )}
 
         {/* Hover center play indicator */}
         <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
@@ -125,11 +107,6 @@ export const MovieCard: React.FC<MovieCardProps> = ({
             </>
           )}
         </div>
-        {premiumEnabled && !isPremium && isEarlyAccess && (
-          <p className="text-[10px] leading-snug font-medium text-amber-300/95 line-clamp-2">
-            {freeDelayDays} din baad free access milega · ya Premium buy karlo
-          </p>
-        )}
       </div>
     </article>
   );

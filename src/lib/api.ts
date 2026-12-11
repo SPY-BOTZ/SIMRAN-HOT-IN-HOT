@@ -79,6 +79,8 @@ export function resolveMediaUrl(url?: string): string {
   return clean;
 }
 
+let sameOriginHasApi: boolean | null = null;
+
 function isJsonResponse(res: Response): boolean {
   const ct = (res.headers.get('content-type') || '').toLowerCase();
   return ct.includes('application/json') || ct.includes('+json');
@@ -93,18 +95,31 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   const sameOriginUrl = typeof window !== 'undefined' ? window.location.origin.replace(/\/+$/, '') : '';
   const hasRemoteBackend = Boolean(backendBaseUrl && backendBaseUrl !== sameOriginUrl);
 
-  // If running on a static host like Vercel where we already know the remote Koyeb backend,
-  // try same-origin only when backendBaseUrl is unknown or matches same origin.
-  if (!hasRemoteBackend) {
+  // Try same-origin /api/* first unless already proven to be a static host (e.g., Vercel)
+  if (sameOriginHasApi !== false) {
     try {
       const localRes = await fetch(normalizedPath, init);
       if (isJsonResponse(localRes) && localRes.status !== 404 && localRes.status !== 405) {
+        sameOriginHasApi = true;
+        // If local server lacks runtime secrets (503) and a separate backend URL exists, try it gracefully
+        if (localRes.status === 503 && hasRemoteBackend) {
+          try {
+            const remoteRes = await fetch(`${backendBaseUrl}${normalizedPath}`, init);
+            if (isJsonResponse(remoteRes) && remoteRes.status !== 404 && remoteRes.status !== 405) {
+              return remoteRes;
+            }
+          } catch {
+            // Keep same-origin JSON 503 response instead of throwing a network error
+          }
+        }
         return localRes;
       }
-      // Same-origin returned HTML (SPA rewrite) or 404/405: discover backend baseUrl from Firebase
-      const discovered = await discoverBackendBaseUrl();
-      if (discovered && discovered !== sameOriginUrl) {
-        return await fetch(`${discovered}${normalizedPath}`, init);
+
+      // Same-origin returned HTML (SPA rewrite) or 404/405: static frontend host -> use remote backend
+      sameOriginHasApi = false;
+      const targetBase = (hasRemoteBackend ? backendBaseUrl : await discoverBackendBaseUrl()).replace(/\/+$/, '');
+      if (targetBase && targetBase !== sameOriginUrl) {
+        return await fetch(`${targetBase}${normalizedPath}`, init);
       }
       if (!isJsonResponse(localRes)) {
         return new Response(JSON.stringify({ ok: false, message: 'Backend API unreachable' }), {
@@ -114,13 +129,17 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       }
       return localRes;
     } catch (err) {
-      const discovered = await discoverBackendBaseUrl();
-      if (discovered && discovered !== sameOriginUrl) {
-        return fetch(`${discovered}${normalizedPath}`, init);
+      const targetBase = (hasRemoteBackend ? backendBaseUrl : await discoverBackendBaseUrl()).replace(/\/+$/, '');
+      if (targetBase && targetBase !== sameOriginUrl) {
+        return fetch(`${targetBase}${normalizedPath}`, init);
       }
       throw err;
     }
   }
 
-  return fetch(`${backendBaseUrl}${normalizedPath}`, init);
+  const targetBase = (hasRemoteBackend ? backendBaseUrl : await discoverBackendBaseUrl()).replace(/\/+$/, '');
+  if (targetBase && targetBase !== sameOriginUrl) {
+    return fetch(`${targetBase}${normalizedPath}`, init);
+  }
+  return fetch(normalizedPath, init);
 }

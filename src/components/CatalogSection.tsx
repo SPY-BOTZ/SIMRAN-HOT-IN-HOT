@@ -11,10 +11,6 @@ interface CatalogSectionProps {
   search: string;
   loading: boolean;
   error: string | null;
-  isPremium?: boolean;
-  premiumEnabled?: boolean;
-  freeDelayDays?: number;
-  nowMs?: number;
   onSelectCategory: (cat: string) => void;
   onSearchChange: (val: string) => void;
   onReload: () => void;
@@ -33,10 +29,6 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
   search,
   loading,
   error,
-  isPremium = false,
-  premiumEnabled = true,
-  freeDelayDays = 2,
-  nowMs = 0,
   onSelectCategory,
   onSearchChange,
   onReload,
@@ -238,31 +230,15 @@ export const CatalogSection: React.FC<CatalogSectionProps> = ({
       ) : (
         <>
           <div className="mt-7 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 sm:gap-5">
-            {paginatedMovies.map((movie) => {
-              const effectiveNow = nowMs || Date.now();
-              const freeDelayMs = Math.max(0, freeDelayDays) * 86400 * 1000;
-              const remMs = movie.createdAt > 0 && freeDelayMs > 0 ? movie.createdAt + freeDelayMs - effectiveNow : 0;
-              const isEarlyAccess = remMs > 0;
-              const freeUnlockLabel = isEarlyAccess
-                ? remMs >= 86400000
-                  ? `Free in ${Math.ceil(remMs / 86400000)}d`
-                  : `Free in ${Math.max(1, Math.ceil(remMs / 3600000))}h`
-                : '';
-              return (
-                <MovieCard
-                  key={movie.id}
-                  movie={movie}
-                  liked={likedIds.includes(movie.id)}
-                  isPremium={isPremium}
-                  premiumEnabled={premiumEnabled}
-                  isEarlyAccess={isEarlyAccess}
-                  freeUnlockLabel={freeUnlockLabel}
-                  freeDelayDays={freeDelayDays}
-                  onToggleLike={onToggleLike}
-                  onSelect={onSelectMovie}
-                />
-              );
-            })}
+            {paginatedMovies.map((movie) => (
+              <MovieCard
+                key={movie.id}
+                movie={movie}
+                liked={likedIds.includes(movie.id)}
+                onToggleLike={onToggleLike}
+                onSelect={onSelectMovie}
+              />
+            ))}
           </div>
 
           {/* Pagination */}

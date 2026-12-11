@@ -124,14 +124,17 @@ def _is_verification_enabled(settings: dict[str, Any]) -> bool:
     return Config.VERIFICATION_ENABLED
 
 
-def _get_free_delay_days(settings: dict[str, Any]) -> int:
-    raw = settings.get("freeDelayDays")
-    if raw is None or raw == "":
-        return Config.FREE_DELAY_DAYS
-    try:
-        return max(0, int(raw))
-    except (TypeError, ValueError):
-        return Config.FREE_DELAY_DAYS
+SERVER_PREMIUM_PLANS: dict[str, dict[str, Any]] = {
+    "1w": {"id": "1w", "label": "1 Week Plan", "days": 7, "price": 20},
+    "1m": {"id": "1m", "label": "1 Month Plan", "days": 30, "price": 50},
+    "2m": {"id": "2m", "label": "2 Months Plan", "days": 60, "price": 90},
+    "3m": {"id": "3m", "label": "3 Months Plan", "days": 90, "price": 150},
+}
+
+
+def _get_free_delay_days(_settings: dict[str, Any]) -> int:
+    # 2-day delay lock retired in favor of 5-free-videos / 50-daily-premium quota
+    return 0
 
 
 async def _send_owner_message(
@@ -165,7 +168,10 @@ async def _cors_middleware(request: web.Request, handler: Any) -> web.StreamResp
     }
     if request.method == "OPTIONS":
         return web.Response(status=204, headers=cors_headers)
-    resp = await handler(request)
+    try:
+        resp = await handler(request)
+    except web.HTTPException as exc:
+        resp = exc
     for k, v in cors_headers.items():
         resp.headers.setdefault(k, v)
     return resp
@@ -204,13 +210,17 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
             "feedbackChannelUrl",
             "premiumEnabled",
             "verificationEnabled",
-            "freeDelayDays",
-            "freeDelayUpdatedAt",
+            "freeVideoLimit",
+            "premiumDailyLimit",
+            "cashfreeAppId",
+            "cashfreeEnv",
+            "razorpayKeyId",
             "passwordUpdatedAt",
             "userSongs",
             "commentNotice",
         )
         out = {k: settings[k] for k in safe_keys if k in settings}
+        out["freeDelayDays"] = 0
         out["hasPassword"] = bool(str(settings.get("userPassword") or Config.SITE_ACCESS_PASSWORD or "").strip())
         return out
 
@@ -386,13 +396,22 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
     async def handle_config(_request: web.Request) -> web.Response:
         settings = await fb.get_settings()
         password, updated_at = await _get_active_password(fb)
+        free_limit, daily_limit = await fb.get_quota_limits(settings)
+        cf_app_id, cf_secret, cf_env = await fb.get_cashfree_credentials(settings)
+        rzp_key_id, rzp_key_secret, _ = await fb.get_razorpay_credentials(settings)
         return web.json_response(
             {
                 "passwordRequired": bool(password),
                 "passwordUpdatedAt": updated_at,
                 "premiumEnabled": _is_premium_enabled(settings),
                 "verificationEnabled": _is_verification_enabled(settings),
-                "freeDelayDays": _get_free_delay_days(settings),
+                "freeDelayDays": 0,
+                "freeVideoLimit": free_limit,
+                "premiumDailyLimit": daily_limit,
+                "cashfreeEnabled": bool(cf_app_id and cf_secret),
+                "cashfreeEnv": cf_env if cf_env in ("production", "sandbox") else "production",
+                "razorpayEnabled": bool(rzp_key_id and rzp_key_secret),
+                "razorpayKeyId": rzp_key_id if (rzp_key_id and rzp_key_secret) else "",
                 "upiId": str(settings.get("upiId") or Config.UPI_ID or ""),
                 "paymentQrImageUrl": str(settings.get("paymentQrUrl") or Config.PAYMENT_QR_IMAGE_URL or ""),
                 "howToVerifyVideoUrl": str(settings.get("howToVerifyUrl") or Config.HOW_TO_VERIFY_VIDEO_URL or ""),
@@ -817,8 +836,11 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
             return web.json_response({"ok": False, "message": "Name and Email are required."}, status=400)
 
         user_key = _sanitize_user_key(telegram_user_id or email or name)
+        settings = await fb.get_settings()
+        free_limit, daily_limit = await fb.get_quota_limits(settings)
         existing = await fb.get_user(user_key)
         prem_status = await fb.check_premium(user_key)
+        quota = fb.extract_user_quota_summary(existing, free_limit, daily_limit)
         now_ms = int(time.time() * 1000)
 
         liked_list = existing.get("likedMovies") if isinstance(existing.get("likedMovies"), list) else []
@@ -830,6 +852,13 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
             "isPremium": prem_status["active"],
             "premiumPlan": prem_status["planLabel"],
             "premiumExpiresAt": prem_status["expiresAt"] or None,
+            "freeUsed": quota["freeUsed"],
+            "freeLimit": quota["freeLimit"],
+            "dailyUsed": quota["dailyUsed"],
+            "dailyLimit": quota["dailyLimit"],
+            "freeVideoIds": quota["freeVideoIds"],
+            "dailyVideoIds": quota["dailyVideoIds"],
+            "dailyDate": quota["dailyDate"],
             "likedMovies": liked_list,
             "watchHistory": history_list,
         }
@@ -856,7 +885,6 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
 
         async def _notify_member_login() -> None:
             try:
-                settings = await fb.get_settings()
                 await fb.record_login_event(
                     {
                         "type": "member_profile",
@@ -874,7 +902,7 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
                 plan_line = (
                     f"👑 Active Premium ({html.escape(str(prem_status['planLabel']))})"
                     if prem_status["active"]
-                    else "🆓 Free Member"
+                    else f"🆓 Free Member ({quota['freeUsed']}/{quota['freeLimit']} videos)"
                 )
                 formatted_time = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now_ms / 1000))
                 lines = [
@@ -902,8 +930,11 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
         if not raw_key:
             return web.json_response({"ok": False}, status=400)
         user_key = _sanitize_user_key(raw_key)
+        settings = await fb.get_settings()
+        free_limit, daily_limit = await fb.get_quota_limits(settings)
         existing = await fb.get_user(user_key)
         prem_status = await fb.check_premium(user_key)
+        quota = fb.extract_user_quota_summary(existing, free_limit, daily_limit)
         return web.json_response(
             {
                 "ok": True,
@@ -914,6 +945,13 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
                     "isPremium": prem_status["active"],
                     "premiumPlan": prem_status["planLabel"],
                     "premiumExpiresAt": prem_status["expiresAt"] or None,
+                    "freeUsed": quota["freeUsed"],
+                    "freeLimit": quota["freeLimit"],
+                    "dailyUsed": quota["dailyUsed"],
+                    "dailyLimit": quota["dailyLimit"],
+                    "freeVideoIds": quota["freeVideoIds"],
+                    "dailyVideoIds": quota["dailyVideoIds"],
+                    "dailyDate": quota["dailyDate"],
                     "likedMovies": existing.get("likedMovies") if isinstance(existing.get("likedMovies"), list) else [],
                     "watchHistory": existing.get("watchHistory") if isinstance(existing.get("watchHistory"), list) else [],
                 },
@@ -932,6 +970,569 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
         if isinstance(body.get("watchHistory"), list):
             patch["watchHistory"] = body["watchHistory"][:50]
         await fb.patch_user(user_key, patch)
+        return web.json_response({"ok": True})
+
+    async def handle_quota_consume(request: web.Request) -> web.Response:
+        body = await request.json()
+        raw_key = str(body.get("userKey") or "").strip()
+        movie_id = str(body.get("movieId") or "").strip()[:120]
+        if not raw_key or not movie_id:
+            return web.json_response({"ok": False, "allowed": False, "message": "userKey and movieId are required."}, status=400)
+        user_key = _sanitize_user_key(raw_key)
+        result = await fb.consume_video_quota(user_key, movie_id)
+        return web.json_response({"ok": True, **result})
+
+    async def _activate_razorpay_order_once(
+        order_id: str,
+        payment_id: str,
+        source_label: str = "checkout",
+    ) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        order = await fb.get_razorpay_order(order_id)
+        if not order:
+            return False, "Razorpay order record not found.", None
+        if order.get("status") == "paid":
+            return True, "Already activated", order
+
+        user_key = str(order.get("userKey") or "").strip()
+        days = int(order.get("days") or 30)
+        plan_label = str(order.get("planLabel") or f"{days} Days Premium").strip()
+        amount = int(order.get("amount") or 0)
+        name = str(order.get("name") or "").strip()
+        email = str(order.get("email") or "").strip()
+        tg_uid = str(order.get("telegramUserId") or "").strip()
+
+        if not user_key:
+            return False, "Invalid order userKey", order
+
+        now_ms = int(time.time() * 1000)
+        existing_user = await fb.get_user(user_key)
+        user_patch: dict[str, Any] = {
+            "userKey": user_key,
+            "createdAt": int(existing_user.get("createdAt") or now_ms),
+            "updatedAt": now_ms,
+        }
+        if name and not existing_user.get("name"):
+            user_patch["name"] = name
+        if email and not existing_user.get("email"):
+            user_patch["email"] = email
+        if tg_uid and not existing_user.get("telegramUserId"):
+            user_patch["telegramUserId"] = tg_uid
+        await fb.patch_user(user_key, user_patch)
+
+        expires_at = await fb.approve_premium(user_key, days, plan_label=plan_label)
+        updated_fields = {
+            "status": "paid",
+            "paymentId": payment_id,
+            "paidAt": now_ms,
+            "activatedBy": source_label,
+            "expiresAt": expires_at,
+        }
+        await fb.update_razorpay_order(order_id, updated_fields)
+        merged_order = {**order, **updated_fields}
+
+        async def _notify_razorpay_success() -> None:
+            try:
+                settings = await fb.get_settings()
+                exp_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(expires_at / 1000))
+                lines = [
+                    "<b>💳 Razorpay Auto-Activated VIP Premium</b>",
+                    "<b>Status:</b> ✅ Paid & Auto-Activated",
+                    f"<b>User Key:</b> <code>{html.escape(user_key)}</code>",
+                    f"<b>Name:</b> {html.escape(name or user_key)}",
+                    f"<b>Email:</b> <code>{html.escape(email)}</code>" if email else "",
+                    f"<b>Plan:</b> {html.escape(plan_label)} ({days} Days)",
+                    f"<b>Amount:</b> ₹{amount}",
+                    f"<b>Payment ID:</b> <code>{html.escape(payment_id)}</code>",
+                    f"<b>Order ID:</b> <code>{html.escape(order_id)}</code>",
+                    f"<b>Expires At:</b> {exp_str}",
+                ]
+                await _send_approval_alert(settings, "\n".join(x for x in lines if x))
+                if tg_uid and tg_uid.lstrip("-").isdigit():
+                    try:
+                        await bot.send_message(
+                            chat_id=int(tg_uid),
+                            text=(
+                                f"🎉 <b>Razorpay Payment Successful!</b>\n\n"
+                                f"Aapka <b>{html.escape(plan_label)}</b> ({days} Days) automatically activate ho gaya hai.\n"
+                                f"Daily Limit: <b>50 Files/Day</b>\n"
+                                f"Valid Till: <code>{exp_str}</code>"
+                            ),
+                        )
+                    except Exception:
+                        pass
+            except Exception as exc:
+                print(f"[RazorpayNotifyError] {exc}")
+
+        asyncio.create_task(_notify_razorpay_success())
+        return True, "Activated", merged_order
+
+    async def handle_razorpay_order(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "message": "Invalid JSON request body."}, status=400)
+        plan_id = str(body.get("planId") or "").strip()
+        plan = SERVER_PREMIUM_PLANS.get(plan_id)
+        if not plan:
+            return web.json_response({"ok": False, "message": "Invalid plan selected."}, status=400)
+
+        name = str(body.get("name") or "").strip()[:80]
+        email = str(body.get("email") or "").strip()[:120]
+        telegram_user_id = str(body.get("telegramUserId") or "").strip()[:40]
+        raw_user_key = str(body.get("userKey") or "").strip() or telegram_user_id or email or name
+        if not raw_user_key:
+            return web.json_response({"ok": False, "message": "User ID, Name, or Email is required."}, status=400)
+
+        user_key = _sanitize_user_key(raw_user_key)
+        settings = await fb.get_settings()
+        key_id, key_secret, _ = await fb.get_razorpay_credentials(settings)
+        if not key_id or not key_secret:
+            return web.json_response(
+                {"ok": False, "message": "Razorpay auto-checkout abhi configure nahi hai. Admin /setrazorpay set karein."},
+                status=503,
+            )
+
+        amount_inr = int(plan["price"])
+        amount_paise = amount_inr * 100
+        days = int(plan["days"])
+        plan_label = str(plan["label"])
+        receipt = f"hih_{secrets.token_hex(6)}"
+
+        order_payload = {
+            "amount": amount_paise,
+            "currency": "INR",
+            "receipt": receipt,
+            "notes": {
+                "planId": plan_id,
+                "userKey": user_key,
+                "days": str(days),
+            },
+        }
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                async with session.post(
+                    "https://api.razorpay.com/v1/orders",
+                    json=order_payload,
+                    auth=aiohttp.BasicAuth(key_id, key_secret),
+                ) as resp:
+                    raw_resp = await resp.text()
+                    try:
+                        resp_data = json.loads(raw_resp)
+                    except Exception:
+                        resp_data = {}
+                    if resp.status not in (200, 201) or not isinstance(resp_data, dict) or not resp_data.get("id"):
+                        err_desc = (
+                            (resp_data.get("error") or {}).get("description")
+                            if isinstance(resp_data, dict)
+                            else ""
+                        ) or f"Razorpay HTTP {resp.status}"
+                        return web.json_response(
+                            {"ok": False, "message": str(err_desc)},
+                            status=502,
+                        )
+        except Exception as exc:
+            print(f"[RazorpayOrderError] {exc}")
+            return web.json_response({"ok": False, "message": "Unable to reach Razorpay servers."}, status=502)
+
+        order_id = str(resp_data["id"])
+        await fb.save_razorpay_order(
+            order_id,
+            {
+                "orderId": order_id,
+                "receipt": receipt,
+                "userKey": user_key,
+                "telegramUserId": telegram_user_id,
+                "name": name or telegram_user_id or user_key,
+                "email": email,
+                "planId": plan_id,
+                "planLabel": plan_label,
+                "days": days,
+                "amount": amount_inr,
+                "amountPaise": amount_paise,
+                "currency": "INR",
+                "status": "created",
+                "createdAt": int(time.time() * 1000),
+            },
+        )
+        return web.json_response(
+            {
+                "ok": True,
+                "orderId": order_id,
+                "keyId": key_id,
+                "amount": amount_inr,
+                "amountPaise": amount_paise,
+                "currency": "INR",
+                "planId": plan_id,
+                "planLabel": plan_label,
+                "days": days,
+                "userKey": user_key,
+            }
+        )
+
+    async def handle_razorpay_verify(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "message": "Invalid JSON request body."}, status=400)
+        order_id = str(body.get("razorpay_order_id") or "").strip()
+        payment_id = str(body.get("razorpay_payment_id") or "").strip()
+        signature = str(body.get("razorpay_signature") or "").strip()
+        if not order_id or not payment_id or not signature:
+            return web.json_response({"ok": False, "message": "Missing Razorpay payment fields."}, status=400)
+
+        _, key_secret, _ = await fb.get_razorpay_credentials()
+        if not key_secret:
+            return web.json_response({"ok": False, "message": "Razorpay secret not configured."}, status=503)
+
+        msg = f"{order_id}|{payment_id}".encode("utf-8")
+        expected_sig = hmac.new(key_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected_sig, signature):
+            return web.json_response({"ok": False, "message": "Payment signature verification failed."}, status=400)
+
+        ok, msg_text, order = await _activate_razorpay_order_once(order_id, payment_id, source_label="checkout")
+        if not ok or not order:
+            return web.json_response({"ok": False, "message": msg_text}, status=404)
+
+        return web.json_response(
+            {
+                "ok": True,
+                "userKey": order.get("userKey"),
+                "planLabel": order.get("planLabel"),
+                "days": order.get("days"),
+                "expiresAt": order.get("expiresAt"),
+                "paymentId": payment_id,
+                "message": "Payment verified! VIP Premium automatically activate ho gaya hai.",
+            }
+        )
+
+    async def handle_razorpay_webhook(request: web.Request) -> web.Response:
+        raw_body = await request.read()
+        sig = str(request.headers.get("X-Razorpay-Signature") or "").strip()
+        _, key_secret, webhook_secret = await fb.get_razorpay_credentials()
+        verify_secret = webhook_secret or key_secret
+        if not verify_secret or not sig:
+            return web.json_response({"ok": False}, status=400)
+        expected_sig = hmac.new(verify_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected_sig, sig):
+            return web.json_response({"ok": False, "message": "Invalid webhook signature."}, status=400)
+
+        try:
+            event_data = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            return web.json_response({"ok": False}, status=400)
+
+        event_name = str(event_data.get("event") or "")
+        if event_name in ("payment.captured", "order.paid"):
+            payload = event_data.get("payload") or {}
+            payment_entity = (payload.get("payment") or {}).get("entity") or {}
+            order_entity = (payload.get("order") or {}).get("entity") or {}
+            order_id = str(payment_entity.get("order_id") or order_entity.get("id") or "").strip()
+            payment_id = str(payment_entity.get("id") or "").strip()
+            if order_id and payment_id:
+                await _activate_razorpay_order_once(order_id, payment_id, source_label="webhook")
+        return web.json_response({"ok": True})
+
+    def _cashfree_api_base(cf_env: str) -> str:
+        return "https://sandbox.cashfree.com/pg" if cf_env == "sandbox" else "https://api.cashfree.com/pg"
+
+    async def _activate_cashfree_order_once(
+        order_id: str,
+        payment_id: str,
+        source_label: str = "checkout",
+    ) -> tuple[bool, str, Optional[dict[str, Any]]]:
+        order = await fb.get_cashfree_order(order_id)
+        if not order:
+            return False, "Cashfree order record not found.", None
+        if order.get("status") == "paid":
+            return True, "Already activated", order
+
+        user_key = str(order.get("userKey") or "").strip()
+        days = int(order.get("days") or 30)
+        plan_label = str(order.get("planLabel") or f"{days} Days Premium").strip()
+        amount = int(order.get("amount") or 0)
+        name = str(order.get("name") or "").strip()
+        email = str(order.get("email") or "").strip()
+        tg_uid = str(order.get("telegramUserId") or "").strip()
+
+        if not user_key:
+            return False, "Invalid order userKey", order
+
+        now_ms = int(time.time() * 1000)
+        existing_user = await fb.get_user(user_key)
+        user_patch: dict[str, Any] = {
+            "userKey": user_key,
+            "createdAt": int(existing_user.get("createdAt") or now_ms),
+            "updatedAt": now_ms,
+        }
+        if name and not existing_user.get("name"):
+            user_patch["name"] = name
+        if email and not existing_user.get("email"):
+            user_patch["email"] = email
+        if tg_uid and not existing_user.get("telegramUserId"):
+            user_patch["telegramUserId"] = tg_uid
+        await fb.patch_user(user_key, user_patch)
+
+        expires_at = await fb.approve_premium(user_key, days, plan_label=plan_label)
+        updated_fields = {
+            "status": "paid",
+            "paymentId": payment_id,
+            "paidAt": now_ms,
+            "activatedBy": source_label,
+            "expiresAt": expires_at,
+        }
+        await fb.update_cashfree_order(order_id, updated_fields)
+        merged_order = {**order, **updated_fields}
+
+        async def _notify_cashfree_success() -> None:
+            try:
+                settings = await fb.get_settings()
+                exp_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(expires_at / 1000))
+                lines = [
+                    "<b>💳 Cashfree Auto-Activated VIP Premium</b>",
+                    "<b>Status:</b> ✅ Paid & Auto-Activated",
+                    f"<b>User Key:</b> <code>{html.escape(user_key)}</code>",
+                    f"<b>Name:</b> {html.escape(name or user_key)}",
+                    f"<b>Email:</b> <code>{html.escape(email)}</code>" if email else "",
+                    f"<b>Plan:</b> {html.escape(plan_label)} ({days} Days)",
+                    f"<b>Amount:</b> ₹{amount}",
+                    f"<b>Payment ID:</b> <code>{html.escape(payment_id)}</code>",
+                    f"<b>Order ID:</b> <code>{html.escape(order_id)}</code>",
+                    f"<b>Expires At:</b> {exp_str}",
+                ]
+                await _send_approval_alert(settings, "\n".join(x for x in lines if x))
+                if tg_uid and tg_uid.lstrip("-").isdigit():
+                    try:
+                        await bot.send_message(
+                            chat_id=int(tg_uid),
+                            text=(
+                                f"🎉 <b>Cashfree Payment Successful!</b>\n\n"
+                                f"Aapka <b>{html.escape(plan_label)}</b> ({days} Days) automatically activate ho gaya hai.\n"
+                                f"Daily Limit: <b>50 Files/Day</b>\n"
+                                f"Valid Till: <code>{exp_str}</code>"
+                            ),
+                        )
+                    except Exception:
+                        pass
+            except Exception as exc:
+                print(f"[CashfreeNotifyError] {exc}")
+
+        asyncio.create_task(_notify_cashfree_success())
+        return True, "Activated", merged_order
+
+    async def handle_cashfree_order(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "message": "Invalid JSON request body."}, status=400)
+        plan_id = str(body.get("planId") or "").strip()
+        plan = SERVER_PREMIUM_PLANS.get(plan_id)
+        if not plan:
+            return web.json_response({"ok": False, "message": "Invalid plan selected."}, status=400)
+
+        name = str(body.get("name") or "").strip()[:80]
+        email = str(body.get("email") or "").strip()[:120]
+        raw_phone = "".join(ch for ch in str(body.get("phone") or "") if ch.isdigit())
+        customer_phone = raw_phone[-10:] if len(raw_phone) >= 10 else "9999999999"
+        telegram_user_id = str(body.get("telegramUserId") or "").strip()[:40]
+        raw_user_key = str(body.get("userKey") or "").strip() or telegram_user_id or email or name
+        if not raw_user_key:
+            return web.json_response({"ok": False, "message": "User ID, Name, or Email is required."}, status=400)
+
+        user_key = _sanitize_user_key(raw_user_key)
+        settings = await fb.get_settings()
+        app_id, secret_key, cf_env = await fb.get_cashfree_credentials(settings)
+        if not app_id or not secret_key:
+            return web.json_response(
+                {"ok": False, "message": "Cashfree auto-checkout abhi configure nahi hai. Admin /setcashfree set karein."},
+                status=503,
+            )
+
+        amount_inr = int(plan["price"])
+        days = int(plan["days"])
+        plan_label = str(plan["label"])
+        order_id = f"hih_cf_{secrets.token_hex(8)}"
+        origin = _effective_base_url(request).rstrip("/")
+        return_url = f"{origin}/?cf_order_id={quote(order_id)}"
+
+        cf_payload = {
+            "order_id": order_id,
+            "order_amount": amount_inr,
+            "order_currency": "INR",
+            "customer_details": {
+                "customer_id": re.sub(r"[^a-zA-Z0-9_-]", "_", user_key)[:45] or "member",
+                "customer_name": name or user_key,
+                "customer_email": email or f"{user_key}@hotinhot.local",
+                "customer_phone": customer_phone,
+            },
+            "order_meta": {
+                "return_url": return_url,
+            },
+            "order_note": f"{plan_label} ({days}d)",
+        }
+
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                async with session.post(
+                    f"{_cashfree_api_base(cf_env)}/orders",
+                    json=cf_payload,
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-api-version": "2023-08-01",
+                        "x-client-id": app_id,
+                        "x-client-secret": secret_key,
+                    },
+                ) as resp:
+                    raw_resp = await resp.text()
+                    try:
+                        resp_data = json.loads(raw_resp)
+                    except Exception:
+                        resp_data = {}
+                    if resp.status not in (200, 201) or not isinstance(resp_data, dict) or not resp_data.get("payment_session_id"):
+                        err_msg = (resp_data.get("message") if isinstance(resp_data, dict) else "") or f"Cashfree HTTP {resp.status}"
+                        return web.json_response(
+                            {"ok": False, "message": str(err_msg)},
+                            status=502,
+                        )
+        except Exception as exc:
+            print(f"[CashfreeOrderError] {exc}")
+            return web.json_response({"ok": False, "message": "Unable to reach Cashfree servers."}, status=502)
+
+        payment_session_id = str(resp_data["payment_session_id"])
+        await fb.save_cashfree_order(
+            order_id,
+            {
+                "orderId": order_id,
+                "paymentSessionId": payment_session_id,
+                "userKey": user_key,
+                "telegramUserId": telegram_user_id,
+                "name": name or telegram_user_id or user_key,
+                "email": email,
+                "planId": plan_id,
+                "planLabel": plan_label,
+                "days": days,
+                "amount": amount_inr,
+                "currency": "INR",
+                "cashfreeEnv": cf_env,
+                "status": "created",
+                "createdAt": int(time.time() * 1000),
+            },
+        )
+        return web.json_response(
+            {
+                "ok": True,
+                "orderId": order_id,
+                "paymentSessionId": payment_session_id,
+                "cashfreeEnv": cf_env,
+                "amount": amount_inr,
+                "currency": "INR",
+                "planId": plan_id,
+                "planLabel": plan_label,
+                "days": days,
+                "userKey": user_key,
+            }
+        )
+
+    async def handle_cashfree_verify(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "message": "Invalid JSON request body."}, status=400)
+        order_id = str(body.get("orderId") or body.get("order_id") or "").strip()
+        if not order_id or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", order_id):
+            return web.json_response({"ok": False, "message": "Invalid Cashfree order ID."}, status=400)
+
+        order = await fb.get_cashfree_order(order_id)
+        if not order:
+            return web.json_response({"ok": False, "message": "Cashfree order record not found."}, status=404)
+        if order.get("status") == "paid":
+            return web.json_response(
+                {
+                    "ok": True,
+                    "userKey": order.get("userKey"),
+                    "planLabel": order.get("planLabel"),
+                    "days": order.get("days"),
+                    "expiresAt": order.get("expiresAt"),
+                    "paymentId": order.get("paymentId"),
+                    "message": "Payment already verified! VIP Premium active hai.",
+                }
+            )
+
+        settings = await fb.get_settings()
+        app_id, secret_key, cf_env = await fb.get_cashfree_credentials(settings)
+        if not app_id or not secret_key:
+            return web.json_response({"ok": False, "message": "Cashfree credentials not configured."}, status=503)
+
+        order_env = str(order.get("cashfreeEnv") or cf_env or "production")
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                async with session.get(
+                    f"{_cashfree_api_base(order_env)}/orders/{quote(order_id)}",
+                    headers={
+                        "x-api-version": "2023-08-01",
+                        "x-client-id": app_id,
+                        "x-client-secret": secret_key,
+                    },
+                ) as resp:
+                    cf_data = await resp.json()
+        except Exception as exc:
+            print(f"[CashfreeVerifyError] {exc}")
+            return web.json_response({"ok": False, "message": "Unable to verify payment with Cashfree."}, status=502)
+
+        order_status = str((cf_data or {}).get("order_status") or "").upper()
+        paid_amount = float((cf_data or {}).get("order_amount") or 0)
+        expected_amount = float(order.get("amount") or 0)
+        if order_status != "PAID" or paid_amount + 0.01 < expected_amount:
+            return web.json_response(
+                {"ok": False, "orderStatus": order_status or "PENDING", "message": f"Payment abhi complete nahi hua ({order_status or 'PENDING'})."},
+                status=400,
+            )
+
+        payment_id = str((cf_data or {}).get("cf_order_id") or order_id)
+        ok, msg_text, updated = await _activate_cashfree_order_once(order_id, payment_id, source_label="checkout")
+        if not ok or not updated:
+            return web.json_response({"ok": False, "message": msg_text}, status=404)
+
+        return web.json_response(
+            {
+                "ok": True,
+                "userKey": updated.get("userKey"),
+                "planLabel": updated.get("planLabel"),
+                "days": updated.get("days"),
+                "expiresAt": updated.get("expiresAt"),
+                "paymentId": payment_id,
+                "message": "Cashfree payment verified! VIP Premium automatically activate ho gaya hai.",
+            }
+        )
+
+    async def handle_cashfree_webhook(request: web.Request) -> web.Response:
+        raw_body = await request.read()
+        sig = str(request.headers.get("x-webhook-signature") or "").strip()
+        ts = str(request.headers.get("x-webhook-timestamp") or "").strip()
+        _, secret_key, _ = await fb.get_cashfree_credentials()
+        if not secret_key or not sig or not ts:
+            return web.json_response({"ok": False}, status=400)
+
+        signed_payload = ts.encode("utf-8") + raw_body
+        expected_b64 = base64.b64encode(
+            hmac.new(secret_key.encode("utf-8"), signed_payload, hashlib.sha256).digest()
+        ).decode("ascii")
+        if not hmac.compare_digest(expected_b64, sig):
+            return web.json_response({"ok": False, "message": "Invalid Cashfree webhook signature."}, status=400)
+
+        try:
+            event_data = json.loads(raw_body.decode("utf-8"))
+        except Exception:
+            return web.json_response({"ok": False}, status=400)
+
+        event_type = str(event_data.get("type") or "").upper()
+        data_obj = event_data.get("data") or {}
+        order_obj = data_obj.get("order") or {}
+        pay_obj = data_obj.get("payment") or {}
+        order_id = str(order_obj.get("order_id") or "").strip()
+        pay_status = str(pay_obj.get("payment_status") or "").upper()
+        payment_id = str(pay_obj.get("cf_payment_id") or order_obj.get("cf_order_id") or order_id).strip()
+        if order_id and (event_type == "PAYMENT_SUCCESS_WEBHOOK" or pay_status == "SUCCESS"):
+            await _activate_cashfree_order_once(order_id, payment_id, source_label="webhook")
         return web.json_response({"ok": True})
 
     # --- Ultra-Fast Telegram Chunk Stream & Download (Metadata Cache + Prefetch Queue) ---
@@ -1369,6 +1970,13 @@ def create_web_app(bot: Client, fb: FirebaseClient) -> web.Application:
     app.router.add_get("/api/verify/callback", handle_verify_callback)
     app.router.add_get("/api/verify/status", handle_verify_status)
     app.router.add_post("/api/premium/request", handle_premium_request)
+    app.router.add_post("/api/cashfree/order", handle_cashfree_order)
+    app.router.add_post("/api/cashfree/verify", handle_cashfree_verify)
+    app.router.add_post("/api/cashfree/webhook", handle_cashfree_webhook)
+    app.router.add_post("/api/razorpay/order", handle_razorpay_order)
+    app.router.add_post("/api/razorpay/verify", handle_razorpay_verify)
+    app.router.add_post("/api/razorpay/webhook", handle_razorpay_webhook)
+    app.router.add_post("/api/quota/consume", handle_quota_consume)
     app.router.add_post("/api/user/auth", handle_user_auth)
     app.router.add_get("/api/user/profile", handle_user_profile)
     app.router.add_post("/api/user/sync", handle_user_sync)

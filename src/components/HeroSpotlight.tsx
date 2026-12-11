@@ -1,15 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Crown, Download, Play, Star } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Play, Star } from 'lucide-react';
 import { resolveMediaUrl } from '../lib/api';
 import { FALLBACK_HERO_BACKDROP } from '../lib/firebase';
 import { MovieItem, QualityKey } from '../types/movie';
 
 interface HeroSpotlightProps {
   movies: MovieItem[];
-  isPremium?: boolean;
-  premiumEnabled?: boolean;
-  freeDelayDays?: number;
-  nowMs?: number;
   onWatch: (movie: MovieItem, quality: QualityKey) => void;
   onDownload: (movie: MovieItem, quality: QualityKey) => void;
   onSelectMovie: (movie: MovieItem) => void;
@@ -17,10 +13,6 @@ interface HeroSpotlightProps {
 
 export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
   movies,
-  isPremium = false,
-  premiumEnabled = true,
-  freeDelayDays = 2,
-  nowMs = 0,
   onWatch,
   onDownload,
   onSelectMovie,
@@ -108,28 +100,6 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
               <p className="mt-4 line-clamp-3 text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
                 {current.overview}
               </p>
-
-              {premiumEnabled && !isPremium && (() => {
-                const effectiveNow = nowMs || Date.now();
-                const freeDelayMs = Math.max(0, freeDelayDays) * 86400 * 1000;
-                const remMs =
-                  current.createdAt > 0 && freeDelayMs > 0
-                    ? current.createdAt + freeDelayMs - effectiveNow
-                    : 0;
-                if (remMs <= 0) return null;
-                const remText =
-                  remMs >= 86400000
-                    ? `${Math.ceil(remMs / 86400000)} din`
-                    : `${Math.max(1, Math.ceil(remMs / 3600000))} ghante`;
-                return (
-                  <p className="mt-3 inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-amber-300">
-                    <Crown className="h-4 w-4 text-amber-400 shrink-0" />
-                    <span>
-                      {freeDelayDays} din baad aapko is file ka free access milega ({remText} baaki), ya abhi Premium buy karlo!
-                    </span>
-                  </p>
-                );
-              })()}
 
               <div className="mt-7 flex flex-wrap items-center gap-3">
                 <button

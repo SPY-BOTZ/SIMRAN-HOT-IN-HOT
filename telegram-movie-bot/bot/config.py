@@ -102,11 +102,21 @@ class Config:
     BASE_URL: str = os.getenv("BASE_URL", os.getenv("APP_URL", "")).strip().rstrip("/")
     LINK_SECRET: str = os.getenv("LINK_SECRET", "").strip() or secrets.token_hex(32)
 
-    # Monetization, Verification Toggle, Early Access & Support
+    # Monetization, Verification Toggle, Quotas & Razorpay Auto-Activation
     PREMIUM_ENABLED: bool = _parse_bool(os.getenv("PREMIUM_ENABLED", "true"), True)
     VERIFICATION_ENABLED: bool = _parse_bool(os.getenv("VERIFICATION_ENABLED", "true"), True)
-    FREE_DELAY_DAYS: int = max(0, _parse_int(os.getenv("FREE_DELAY_DAYS", "2"), 2))
+    FREE_DELAY_DAYS: int = max(0, _parse_int(os.getenv("FREE_DELAY_DAYS", "0"), 0))
+    FREE_VIDEO_LIMIT: int = max(0, _parse_int(os.getenv("FREE_VIDEO_LIMIT", "5"), 5))
+    PREMIUM_DAILY_LIMIT: int = max(1, _parse_int(os.getenv("PREMIUM_DAILY_LIMIT", "50"), 50))
     BOT_AUTO_DELETE_MINUTES: int = max(1, _parse_int(os.getenv("BOT_AUTO_DELETE_MINUTES", "20"), 20))
+
+    CASHFREE_APP_ID: str = os.getenv("CASHFREE_APP_ID", "").strip()
+    CASHFREE_SECRET_KEY: str = os.getenv("CASHFREE_SECRET_KEY", "").strip()
+    CASHFREE_ENV: str = os.getenv("CASHFREE_ENV", "").strip().lower()
+
+    RAZORPAY_KEY_ID: str = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    RAZORPAY_KEY_SECRET: str = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    RAZORPAY_WEBHOOK_SECRET: str = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
 
     SHORTLINK_API_URL: str = os.getenv("SHORTLINK_API_URL", "").strip()
     SHORTLINK_API_KEY: str = os.getenv("SHORTLINK_API_KEY", "").strip()

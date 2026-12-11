@@ -61,9 +61,17 @@ If deploying without Docker:
 | `PORT` | Yes | `8080` | HTTP port (`8080` for Python/Koyeb, `3000` for Node preview) |
 | `BASE_URL` | Yes | `https://your-app.koyeb.app` | Public HTTPS URL (no trailing slash) |
 | `LINK_SECRET` | Yes | `64-char-hex-secret` | HMAC secret for downloads, passwords & 12h verification passes |
-| `PREMIUM_ENABLED` | No | `true` | Enable (`true`) or disable (`false`) VIP Premium plans & Early Access |
+| `PREMIUM_ENABLED` | No | `true` | Enable (`true`) or disable (`false`) 5-free quota, 50-daily VIP Premium &amp; paywall |
 | `VERIFICATION_ENABLED` | No | `true` | Enable (`true`) or disable (`false`) 12-hour shortlink verification gate |
-| `FREE_DELAY_DAYS` | No | `2` | Days new uploads stay VIP Premium-only before free access (default: `2`) |
+| `FREE_VIDEO_LIMIT` | No | `5` | Free unique videos allowed per user before VIP Premium is required (default: `5`) |
+| `PREMIUM_DAILY_LIMIT` | No | `50` | Daily unique files allowed per active Premium member, resets 12:00 AM IST (default: `50`) |
+| `FREE_DELAY_DAYS` | No | `0` | Retired 2-day lock delay (kept at `0`; replaced by `FREE_VIDEO_LIMIT` &amp; `PREMIUM_DAILY_LIMIT`) |
+| `CASHFREE_APP_ID` | Optional | `TEST...` or `123456...` | Cashfree Payments App ID for automatic website Premium checkout |
+| `CASHFREE_SECRET_KEY` | Optional | `cfsk_ma_prod_...` | Cashfree Secret Key for PG v3 server order creation &amp; webhook signature verification |
+| `CASHFREE_ENV` | No | `production` | Cashfree environment: `production` (live) or `sandbox` (test) |
+| `RAZORPAY_KEY_ID` | Optional | `rzp_live_...` | Razorpay Key ID for automatic website Premium checkout |
+| `RAZORPAY_KEY_SECRET` | Optional | `your-rzp-secret` | Razorpay Key Secret for server-side order creation &amp; HMAC signature verification |
+| `RAZORPAY_WEBHOOK_SECRET` | Optional | `your-webhook-secret` | Optional Razorpay webhook signing secret (`/api/razorpay/webhook`) |
 | `BOT_AUTO_DELETE_MINUTES` | No | `20` | Minutes before files delivered via `/start dl_...` auto-delete |
 | `SHORTLINK_API_URL` | No | `https://gplinks.in/api` | Shortlink provider API endpoint |
 | `SHORTLINK_API_KEY` | No | `your-api-key` | Shortlink provider API token |
@@ -101,15 +109,18 @@ If deploying without Docker:
 ## Complete Telegram Bot Commands
 
 ### Public & Deep-Link Commands
-- `/start` — Shows website portal link & `/myprem` to regular users; displays full Admin Commands list to `OWNER_ID` and `ADMIN_IDS`.
-- `/start dl_<movie_key>_<quality>` — Sends the exact quality file (`480p`, `720p`, `1080p`, `4K`, `HD`) from storage, enforces VIP Early Access, and auto-deletes after `BOT_AUTO_DELETE_MINUTES`.
+- `/start` — Shows website portal link & `/myprem` to regular users; displays Admin Control Center summary to `OWNER_ID` and `ADMIN_IDS`.
+- `/start dl_<movie_key>_<quality>` — Sends the exact quality file (`480p`, `720p`, `1080p`, `4K`, `HD`) from storage, enforces 5-free / 50-daily Premium quotas, and auto-deletes after `BOT_AUTO_DELETE_MINUTES`.
+- `/commands` *(aliases: `/cmds`, `/allcommands`, `/cmd`, `/command`)* — Displays the complete categorized copy-paste list of all Bot Admin commands.
+- `/settings` *(aliases: `/setting`, `/allsettings`, `/config`)* — Shows a live status dashboard of ALL active settings (Database, Base URL, Password, Premium, Razorpay, Cashfree, UPI, Shortlink, Channels, Categories).
 - `/help` — Alias for `/start`.
-- `/myprem` *(aliases: `/prem`, `/plan`)* — Lets any user check their own Telegram User ID and active Premium expiry.
+- `/myprem` *(aliases: `/prem`, `/plan`)* — Lets any user check their Telegram User ID, active Premium expiry, and today's `50 files/day` or `5 free videos` usage.
 
 ### Database & Migration (MongoDB / Firebase)
 - `/dbstatus` *(aliases: `/db`, `/mongodb`)* — Shows active database backend (`MongoDB` or `Firebase RTDB`), persistence status, and record counts (movies, categories, website users, premium users, bot subscribers, comments).
 - `/setmongo <mongodb_uri> [| <db_name>]` *(alias: `/setmongodb`)* — Live-connects and switches the bot to MongoDB (Admin Private DM only; auto-deletes command message for security). Add `MONGODB_URI` to Koyeb Env Vars to persist across restarts.
 - `/migratefirebase [firebase_db_url]` *(alias: `/importfirebase`)* — Copies all existing movies, categories, settings, users, premium plans, and comments from Firebase RTDB into MongoDB.
+- `/setbaseurl <https://your-app.koyeb.app | clear>` *(alias: `/baseurl`)* — Sets or clears the saved website `baseUrl` used for cross-origin fallback & webhooks.
 
 ### Storage Channels & Bulk Auto-Indexing
 - `/addstorage [channel_id_or_link]` *(aliases: `/adddb`, `/addstoragechannel`)* — Adds a Storage Channel live (post `/addstorage` directly inside a channel, reply to a forwarded channel post, or pass ID/link). Any video uploaded there auto-indexes immediately.
@@ -117,7 +128,7 @@ If deploying without Docker:
 - `/storagelist` *(aliases: `/storages`, `/storagechannels`, `/dblist`)* — Lists all active Storage Channels (`ENV` + `BOT ADDED`).
 - `/autoadd [all | <channel_link_or_id> [start_id] [end_id]]` *(aliases: `/index`, `/indexall`, `/indexchannel`)* — Bulk-indexes all video files from all Storage Channels or a specific channel link/reply/range, skipping duplicates and fetching TMDB metadata.
 - `/stopindex` — Cleanly stops an active `/autoadd` bulk indexing job after the current batch.
-- `/marknew [count]` *(aliases: `/locknew`, `/setnew`, `/reset4days`)* — Resets upload timestamp to today on all (or latest `N`) indexed files so the VIP Early Access timer starts from today.
+- `/marknew [count]` *(aliases: `/locknew`, `/setnew`, `/reset4days`)* — Refreshes upload timestamp to today on all (or latest `N`) indexed files.
 - `/refreshposters` *(aliases: `/fixposters`, `/syncmetadata`)* — Syncs TMDB posters, IMDb ratings, cast, runtime, language, and quality across existing catalog entries.
 
 ### Categories & 18+ Adult Mode
@@ -131,14 +142,20 @@ If deploying without Docker:
 - `/delete [movie_key | movie_name | message_id]` *(aliases: `/del`, `/delfile`, `/deletefile`)* — Deletes a specific indexed file (choose **DB Only** or **DB + Storage Channel** via inline confirmation).
 - `/deleteall` *(aliases: `/delall`, `/clearmovies`, `/wipeall`)* — Deletes ALL indexed catalog files (**DB Only** or **DB + Channel**) after inline confirmation. Premium users and settings remain intact.
 
-### VIP Premium, Shortlink Verification & Free Delay
-- `/premiumon` *(aliases: `/onpremium`, `/premon`)* — Turns ON VIP Premium paywall, Plans modal, and Early Access lock.
+### VIP Premium, Quotas (5 Free / 50 Daily), Cashfree / Razorpay & Shortlink Verification
+- `/premiumon` *(aliases: `/onpremium`, `/premon`)* — Turns ON VIP Premium paywall, 5-free quota, and 50/day Premium limit.
 - `/premiumoff` *(aliases: `/offpremium`, `/premoff`)* — Turns OFF VIP Premium paywall across website and bot.
-- `/premiumstatus` *(alias: `/premstatus`)* — Shows current VIP Premium, 12h Verification, and Early Access Delay status.
+- `/premiumstatus` *(alias: `/premstatus`)* — Shows current VIP Premium, 5-free / 50-daily quotas, Cashfree/Razorpay status, and 12h Verification status.
+- `/setfreelimit <count>` *(alias: `/freelimit`)* — Sets how many unique free videos a free member gets (default `5`).
+- `/setdailylimit <count>` *(alias: `/dailylimit`, `/setpremlimit`)* — Sets daily unique file limit for Premium members (default `50`, resets 12:00 AM IST).
+- `/setcashfree <app_id> | <secret_key> [| production|sandbox]` *(alias: `/cashfree`)* — Configures Cashfree Payments PG v3 automatic checkout live (Admin Private DM only; auto-deletes secret message; use `clear` to remove).
+- `/cashfreestatus` — Shows Cashfree `PRODUCTION`/`SANDBOX` status, masked App ID, and Webhook URL (`/api/cashfree/webhook`).
+- `/setrazorpay <key_id> | <key_secret> [| <webhook_secret>]` *(alias: `/razorpay`)* — Configures and live-verifies Razorpay automatic checkout (accepts `|` or space-separated keys; Admin Private DM only; auto-deletes secret message; use `clear` to remove).
+- `/razorpaystatus` — Tests live auth with Razorpay API and shows `LIVE`/`TEST` status, masked Key ID, and Webhook URL (`/api/razorpay/webhook`).
 - `/verifyon` *(alias: `/onverify`)* — Turns ON 12-hour shortlink verification for free members.
 - `/verifyoff` *(alias: `/offverify`)* — Turns OFF 12-hour shortlink verification.
-- `/verifystatus` — Shows Verification status, Free Member Delay days, and Bot Auto-Delete timer.
-- `/setfreedays <days>` — Sets how many days (`0`–`30`, default `2`) new uploads stay VIP Premium-only.
+- `/verifystatus` — Shows Verification status, Free/Premium quotas, and Bot Auto-Delete timer.
+- `/setfreedays <days>` — Retired 2-day lock command (redirects to 5-free / 50-daily limits; use `/setfreelimit` & `/setdailylimit`).
 - `/giveprem <user_id_or_key> <days>` *(alias: `/approvepremium`)* — Activates Premium for `<days>` and sends a Telegram DM confirmation to numeric user IDs.
 - `/revokeprem <user_id_or_key>` *(alias: `/revokepremium`)* — Immediately revokes a user's Premium access.
 - `/checkprem <user_id_or_key>` — Shows remaining Premium validity (`Xd Xh Xm`) or `Expired`.
